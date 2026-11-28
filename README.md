@@ -43,7 +43,9 @@ For a local build, open the project in Android Studio or use Gradle 8.9 from the
 ```bash
 cargo install cargo-ndk
 rustup target add armv7-linux-androideabi aarch64-linux-android
-cargo ndk -t armeabi-v7a -t arm64-v8a -o app/src/main/jniLibs --platform 30 build --release --manifest-path core/Cargo.toml
+cd core
+cargo ndk -t armeabi-v7a -t arm64-v8a -o ../app/src/main/jniLibs --platform 30 build --release
+cd ..
 gradle assembleDebug
 ```
 
