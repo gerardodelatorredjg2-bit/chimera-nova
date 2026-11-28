@@ -800,7 +800,7 @@ s = replace_once(s,
 p.write_text(s, encoding="utf-8")
 
 # A small original starter melody. Uploaded files are user-editable and contain no synthesis engine.
-const template = """{
+template = """{
   "name": "CHIMERA Nova - Melody Template",
   "lyrics": "la la la la la la la la",
   "lang": "en",
