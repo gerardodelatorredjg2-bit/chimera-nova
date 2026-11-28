@@ -8,7 +8,7 @@ on:
       - '.github/workflows/cloud-apk.yml'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build-cloud-apk:
     name: Build cloud-enabled Android APK
@@ -65,3 +65,12 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Publish APK release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: cloud-apk
+          name: CHIMERA Nova Cloud APK
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          files: app/build/outputs/apk/debug/app-debug.apk
