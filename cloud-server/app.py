@@ -98,7 +98,7 @@ def health():
         "engine_available": BIN.is_file(),
         "engine": "CHIMERA CLI",
         "max_chars": MAX_CHARS,
-        "features": ["play", "speak", "sing", "beatbox", "bestiary"],
+        "features": ["play", "speak", "sing", "melody_configs", "beatbox", "bestiary", "cloud_keyboard", "articulator_tracks"],
     }
 
 
