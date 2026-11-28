@@ -262,12 +262,21 @@ jobs:
               python3 - <<'PY'
               import xml.etree.ElementTree as ET
               root=ET.parse("chimera-window.xml").getroot()
+              breathe=False
+              canvas=False
               for n in root.iter("node"):
                   if n.attrib.get("text","").strip()=="Breathe" and n.attrib.get("clickable")=="true":
                       b=n.attrib.get("bounds","").replace("][",",").replace("[","").replace("]","").split(",")
                       x1,y1,x2,y2=map(int,b)
                       open("breathe-target.txt","w").write(f"{(x1+x2)//2} {(y1+y2)//2}")
-                      break
+                      breathe=True
+                  if "Vocal tract cross-section" in n.attrib.get("content-desc",""):
+                      b=n.attrib.get("bounds","").replace("][",",").replace("[","").replace("]","").split(",")
+                      if len(b)==4:
+                          x1,y1,x2,y2=map(int,b)
+                          open("canvas-target.txt","w").write(f"{(x1+x2)//2} {(y1+y2)//2}")
+                          canvas=True
+              print("Controls found: Breathe=",breathe,"anatomy canvas=",canvas)
               PY
             fi
             if [ -f breathe-target.txt ]; then
@@ -279,15 +288,38 @@ jobs:
             else
               echo "Breathe control not exposed by Android accessibility; sound-start result will be marked inconclusive."
             fi
+            if [ -f canvas-target.txt ]; then
+              read X Y < canvas-target.txt
+              adb shell input tap "$X" "$Y"
+              sleep 1
+            else
+              echo "Anatomy canvas was not exposed by Android accessibility."
+              exit 1
+            fi
             sleep 8
             adb exec-out screencap -p > chimera-emulator-screen.png
             adb logcat -d -t 6000 | grep -E 'CHIMERA_TEST|CHIMERA_AUDIO|CHIMERA_WORKLET|CHIMERA_POINTER|CHIMERA_WORKLET_PROCESSOR_ERROR' | tee chimera-emulator-test.log
             grep -q '"appReady":true' chimera-emulator-test.log
             grep -q '"anatomyCanvas":true' chimera-emulator-test.log
-            if [ -f breathe-target.txt ] || grep -q '^BREATHE ' chimera-ui-targets.txt; then
-              grep -q 'CHIMERA_AUDIO_STATE running' chimera-emulator-test.log
-              grep -q 'CHIMERA_WORKLET_CREATED' chimera-emulator-test.log
-            fi
+            python3 - <<'PY'
+            import json
+            lines=open("chimera-emulator-test.log",encoding="utf-8").read().splitlines()
+            reports=[]
+            for line in lines:
+                if "CHIMERA_TEST " not in line: continue
+                try: reports.append(json.loads(line.split("CHIMERA_TEST ",1)[1]))
+                except json.JSONDecodeError: pass
+            if not reports: raise SystemExit("No CHIMERA_TEST diagnostics were emitted.")
+            report=reports[-1]
+            print("Final emulator diagnostic:",json.dumps(report,sort_keys=True))
+            assert report.get("appReady") is True, "Web app did not finish rendering"
+            assert report.get("anatomyCanvas") is True, "2D anatomy canvas is missing"
+            assert report.get("audioState") == "running", "AudioContext did not reach running"
+            assert report.get("workletNodes",0) > 0, "AudioWorklet was not created"
+            assert report.get("audioRms") is not None and report["audioRms"] > 0.0001, "No synthesized waveform reached the output analyser"
+            assert report.get("pointerDowns",0) > 0, "Anatomy canvas did not receive the simulated touch"
+            assert report.get("touchAction") == "none", "Canvas touch gestures are not configured"
+            PY
 
       - name: Save emulator test report and screenshot
         if: always()
