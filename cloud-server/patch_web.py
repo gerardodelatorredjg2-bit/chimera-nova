@@ -463,4 +463,396 @@ s = replace_once(s,
     "Anatomy playback listener cleanup")
 p.write_text(s, encoding="utf-8")
 
+
+# Cloud-only keyboard path and a global safety barrier: start() never creates an AudioContext.
+p, s = read("ui/store.ts")
+s = replace_once(s,
+    'import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";',
+    'import { cloudVoice, playCloudMelody, stopCloud } from "./cloudAudio.ts";\nimport { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";',
+    "Store cloud keyboard import")
+s = replace_function(s, '  start: () => {', '  setBody: (b) => {',
+r'''  start: () => {
+    get().startUi();
+    return Promise.resolve();
+  },
+''',
+"Disable local AudioContext startup")
+s = replace_function(s, '  noteOn: (midi, velocity = 96) => {', '  noteOff: (midi) => {',
+r'''  noteOn: (midi, velocity = 96) => {
+    const held = get().heldNotes.filter((n) => n !== midi).concat(midi);
+    set({ heldNotes: held });
+    if (inPlugin) {
+      if (get().mode === "beatbox") set({ bassNote: midi });
+      engine.pluginNote(midi, true, velocity);
+      return;
+    }
+    void playCloudMelody("/render/note", {
+      midi,
+      velocity,
+      voice: cloudVoice(get().body),
+    }).catch((error) => console.error("CHIMERA cloud keyboard:", error));
+  },
+''',
+"Route all Android piano and MIDI notes to cloud")
+s = replace_function(s, '  noteOff: (midi) => {', '  setView: (v) =>',
+r'''  noteOff: (midi) => {
+    const held = get().heldNotes.filter((n) => n !== midi);
+    set({ heldNotes: held });
+    if (inPlugin) {
+      engine.pluginNote(midi, false);
+      return;
+    }
+    stopCloud();
+  },
+''',
+"Stop cloud keyboard notes without local engine")
+p.write_text(s, encoding="utf-8")
+
+p, s = read("ui/components/Keys.tsx")
+s = replace_once(s, '  const start = useStore((s) => s.start);\n', '', "Remove keyboard start hook")
+s = replace_once(s, '      void start();\n      noteOn(midi);', '      noteOn(midi);', "Remove computer-keyboard local start")
+s = replace_once(s, '  }, [noteOn, noteOff, start]);', '  }, [noteOn, noteOff]);', "Remove keyboard start dependency")
+s = replace_once(s, '    void start();\n    noteOn(m);', '    noteOn(m);', "Remove piano-touch local start")
+p.write_text(s, encoding="utf-8")
+
+# Do not run WASM phoneme/dictionary processing while the user types or changes lyric language.
+p, s = read("ui/singing.ts")
+s = replace_once(s,
+    '  syllables: lyricsToSyllables(atLoad.lyrics, atLoad.lang),',
+    '  syllables: [],',
+    "Remove local syllable conversion at startup")
+s = replace_once(s,
+    '    set({ lyrics: text, syllables: lyricsToSyllables(text, get().lang), cursor: 0 });\n    if (hasHan(text) && !zh.loaded) ensureDictionary();',
+    '    set({ lyrics: text, syllables: [], cursor: 0 });',
+    "Remove local lyrics conversion on input")
+s = replace_once(s,
+    '    set({ lang, lyrics, syllables: lyricsToSyllables(lyrics, lang), cursor: 0 });',
+    '    set({ lang, lyrics, syllables: [], cursor: 0 });',
+    "Remove local lyrics conversion on language change")
+p.write_text(s, encoding="utf-8")
+
+# Replace the simple audio helper with OGG + exact server-generated articulator-track playback.
+write("ui/cloudAudio.ts", r'''const CLOUD_BASE = "https://geradololiconkpol-ia-telegranm.hf.space";
+
+type ArticulationTrack = {
+  rate: number;
+  body?: string;
+  keys: string[];
+  frames: number[][];
+};
+
+let activeAudio: HTMLAudioElement | null = null;
+let activeUrl: string | null = null;
+let animationFrame = 0;
+
+function announce(active: boolean): void {
+  window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
+}
+
+function emitArticulation(artic: Record<string, number> | null, body?: string): void {
+  window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
+    detail: artic ? { artic, body } : { reset: true },
+  }));
+}
+
+export function cloudVoice(body: { female: number; child: number }): "male" | "female" | "child" {
+  if (body.child >= 0.5) return "child";
+  if (body.female >= 0.5) return "female";
+  return "male";
+}
+
+export function stopCloud(): void {
+  if (animationFrame) cancelAnimationFrame(animationFrame);
+  animationFrame = 0;
+  const audio = activeAudio;
+  activeAudio = null;
+  if (audio) {
+    audio.pause();
+    audio.currentTime = 0;
+    audio.removeAttribute("src");
+    audio.load();
+  }
+  if (activeUrl) URL.revokeObjectURL(activeUrl);
+  activeUrl = null;
+  announce(false);
+  emitArticulation(null);
+}
+
+async function checkedBlob(response: Response): Promise<Blob> {
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 500);
+    throw new Error(detail || ("Cloud render failed: HTTP " + response.status));
+  }
+  const blob = await response.blob();
+  if (blob.size < 32 || (blob.type && !blob.type.includes("audio"))) {
+    throw new Error("The server did not return a valid audio file.");
+  }
+  return blob;
+}
+
+async function playBlob(blob: Blob, track?: ArticulationTrack): Promise<void> {
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  activeAudio = audio;
+  activeUrl = url;
+  audio.preload = "auto";
+  try {
+    const ended = new Promise<void>((resolve, reject) => {
+      audio.addEventListener("ended", () => resolve(), { once: true });
+      audio.addEventListener("pause", () => resolve(), { once: true });
+      audio.addEventListener("error", () => reject(new Error("Audio playback failed.")), { once: true });
+    });
+    await audio.play();
+    announce(true);
+
+    let lastFrame = -1;
+    const animate = () => {
+      if (activeAudio !== audio) return;
+      if (track && track.frames.length && track.keys.length) {
+        const index = Math.min(track.frames.length - 1, Math.floor(audio.currentTime * track.rate));
+        if (index >= 0 && index !== lastFrame) {
+          lastFrame = index;
+          const values = track.frames[index];
+          const artic: Record<string, number> = {};
+          track.keys.forEach((key, i) => {
+            if (typeof values?.[i] === "number") artic[key] = values[i];
+          });
+          emitArticulation(artic, track.body);
+        }
+      }
+      animationFrame = requestAnimationFrame(animate);
+    };
+    animate();
+    await ended;
+  } finally {
+    if (activeAudio === audio) activeAudio = null;
+    if (activeUrl === url) activeUrl = null;
+    if (animationFrame) cancelAnimationFrame(animationFrame);
+    animationFrame = 0;
+    URL.revokeObjectURL(url);
+    announce(false);
+    emitArticulation(null);
+  }
+}
+
+export async function playCloud(path: string, payload: Record<string, unknown>): Promise<void> {
+  stopCloud();
+  const response = await fetch(CLOUD_BASE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+    credentials: "omit",
+  });
+  await playBlob(await checkedBlob(response));
+}
+
+export async function playCloudMelody(path: string, payload: Record<string, unknown>): Promise<void> {
+  stopCloud();
+  const response = await fetch(CLOUD_BASE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+    credentials: "omit",
+  });
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 700);
+    throw new Error(detail || ("Cloud melody render failed: HTTP " + response.status));
+  }
+  const result = await response.json() as { audio_url: string; articulation_url: string };
+  if (!result.audio_url || !result.articulation_url) {
+    throw new Error("The cloud server did not return audio and articulation tracks.");
+  }
+  const [audioResponse, articulationResponse] = await Promise.all([
+    fetch(CLOUD_BASE + result.audio_url, { cache: "no-store", credentials: "omit" }),
+    fetch(CLOUD_BASE + result.articulation_url, { cache: "no-store", credentials: "omit" }),
+  ]);
+  if (!articulationResponse.ok) throw new Error("Could not download the synchronized mouth movement.");
+  const [blob, track] = await Promise.all([
+    checkedBlob(audioResponse),
+    articulationResponse.json() as Promise<ArticulationTrack>,
+  ]);
+  await playBlob(blob, track);
+}
+''')
+
+p, s = read("ui/components/SingPanel.tsx")
+s = replace_once(s,
+    'import { cloudVoice, playCloud, stopCloud } from "../cloudAudio.ts";',
+    'import { cloudVoice, playCloud, playCloudMelody, stopCloud } from "../cloudAudio.ts";',
+    "Sing config playback import")
+s = replace_once(s,
+    'await playCloud("/render/sing", {',
+    'await playCloudMelody("/render/sing", {',
+    "Use synchronized cloud singing endpoint")
+s = replace_once(s,
+    '/** The language Latin-script words are read in, in Sing and Speak (other scripts are read by their own). */',
+r'''type UploadedMelodyConfig = {
+  name: string;
+  lyrics: string;
+  lang: "en" | "tr";
+  bpm: number;
+  vibrato: number;
+  t0?: number;
+  notes: [number, number][];
+};
+
+function MelodyConfigs() {
+  const body = useStore((s) => s.body);
+  const [config, setConfig] = useState<UploadedMelodyConfig | null>(null);
+  const [error, setError] = useState("");
+  const [playing, setPlaying] = useState(false);
+  const [status, setStatus] = useState("Upload a .json melody file prepared for CHIMERA.");
+
+  const loadConfig = async (file?: File) => {
+    if (!file) return;
+    setError("");
+    stopCloud();
+    setPlaying(false);
+    try {
+      if (file.size > 256 * 1024) throw new Error("The config file must be smaller than 256 KB.");
+      const raw = JSON.parse(await file.text()) as Record<string, unknown>;
+      if (typeof raw.lyrics !== "string" || !raw.lyrics.trim()) throw new Error("The config needs a lyrics field.");
+      if (raw.lyrics.length > 5000) throw new Error("Lyrics cannot exceed 5,000 characters.");
+      if (!Array.isArray(raw.notes) || raw.notes.length < 1 || raw.notes.length > 500) throw new Error("The config needs 1–500 notes.");
+      const notes = raw.notes.map((item): [number, number] => {
+        let pair: number[];
+        if (Array.isArray(item)) pair = [Number(item[0]), Number(item[1])];
+        else if (item && typeof item === "object") {
+          const obj = item as Record<string, unknown>;
+          pair = [Number(obj.midi ?? obj.pitch ?? 0), Number(obj.beats ?? obj.duration ?? 1)];
+        } else pair = [NaN, NaN];
+        if (!Number.isFinite(pair[0]) || !Number.isFinite(pair[1]) || pair[0] < 0 || pair[0] > 127 || pair[1] <= 0 || pair[1] > 16) {
+          throw new Error("Each note must have MIDI pitch 0–127 and duration 0–16 beats.");
+        }
+        return [pair[0], pair[1]];
+      });
+      const bpm = Number(raw.bpm ?? 110);
+      const vibrato = Number(raw.vibrato ?? 35);
+      const lang = raw.lang === "tr" ? "tr" : "en";
+      if (!Number.isFinite(bpm) || bpm < 60 || bpm > 240) throw new Error("Tempo must be between 60 and 240 BPM.");
+      if (!Number.isFinite(vibrato) || vibrato < 0 || vibrato > 120) throw new Error("Vibrato must be between 0 and 120 cents.");
+      if (!notes.some((item) => item[0] > 0)) throw new Error("The config needs at least one sounding note.");
+      const loaded: UploadedMelodyConfig = {
+        name: typeof raw.name === "string" ? raw.name.slice(0, 100) : file.name,
+        lyrics: raw.lyrics,
+        lang,
+        bpm: Math.round(bpm),
+        vibrato,
+        t0: Number(raw.t0 ?? 0.3),
+        notes,
+      };
+      setConfig(loaded);
+      setStatus(loaded.name + " · " + notes.filter((item) => item[0] > 0).length + " sounding notes · " + loaded.bpm + " BPM");
+    } catch (e) {
+      setConfig(null);
+      setError(e instanceof Error ? e.message : String(e));
+      setStatus("Config could not be loaded.");
+    }
+  };
+
+  const press = async () => {
+    if (playing) {
+      stopCloud();
+      setPlaying(false);
+      return;
+    }
+    if (!config) return;
+    setPlaying(true);
+    setError("");
+    try {
+      await playCloudMelody("/render/config", { ...config, voice: cloudVoice(body) });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPlaying(false);
+    }
+  };
+
+  useEffect(() => () => stopCloud(), []);
+  return (
+    <section className="screen melody-config" style={{ padding: 12, display: "grid", gap: 8 }}>
+      <strong>Melody Configs</strong>
+      <span className="dim">Upload a prepared JSON file. The cloud renders the singing and returns OGG audio plus synchronized tongue, jaw, lips and palate movement.</span>
+      <input type="file" accept=".json,application/json" aria-label="Upload CHIMERA melody config" onChange={(event) => void loadConfig(event.target.files?.[0])} />
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <button className="chip" type="button" disabled={!config} onClick={() => void press()}>{playing ? "Stop config" : "Play config"}</button>
+        <a className="chip" href="/CHIMERA-Melody-Template.json" download="CHIMERA-Melody-Template.json">Download template</a>
+      </div>
+      <span className="dim" role="status">{status}</span>
+      {error && <span role="alert" style={{ color: "#ff9b9b" }}>{error}</span>}
+    </section>
+  );
+}
+
+/** The language Latin-script words are read in, in Sing and Speak (other scripts are read by their own). */''',
+"Add melody config upload and playback")
+s = replace_once(s,
+    '      {!inPlugin && <SingActions />}\n      <Screen watch className="s-roll"',
+    '      {!inPlugin && <SingActions />}\n      {!inPlugin && <MelodyConfigs />}\n      <Screen watch className="s-roll"',
+    "Show Melody Configs in Sing mode")
+s = replace_once(s, '  useEffect(ensureDictionary, []);\n', '', "Disable local dictionary loading for cloud lyrics")
+s = replace_once(s,
+    'import { useSing, soundingSyllable, sungNow, TUNES, ensureDictionary } from "../singing.ts";',
+    'import { useSing, soundingSyllable, sungNow, TUNES } from "../singing.ts";',
+    "Remove local dictionary import")
+p.write_text(s, encoding="utf-8")
+
+# A small original starter melody. Uploaded files are user-editable and contain no synthesis engine.
+const template = """{
+  "name": "CHIMERA Nova - Melody Template",
+  "lyrics": "la la la la la la la la",
+  "lang": "en",
+  "bpm": 108,
+  "vibrato": 35,
+  "t0": 0.3,
+  "notes": [[60, 1.0], [64, 0.5], [67, 0.5], [69, 1.0], [67, 0.5], [64, 0.5], [62, 1.0], [60, 1.0]]
+}
+"""
+Path("upstream/chimera-vocal-synth/public").mkdir(parents=True, exist_ok=True)
+Path("upstream/chimera-vocal-synth/public/CHIMERA-Melody-Template.json").write_text(template, encoding="utf-8")
+
+# Replay the 17 server-rendered articulators while the downloaded melody audio plays.
+p, s = read("ui/components/AnatomyView.tsx")
+s = replace_once(s,
+    '    let cloudAudioActive = false;\n    const onCloudPlayback = (event: Event) => {',
+    '''    let cloudAudioActive = false;
+    let cloudArtic: Partial<HumanArtic> | null = null;
+    const onCloudArticulation = (event: Event) => {
+      const detail = (event as CustomEvent<{ artic?: Partial<HumanArtic>; reset?: boolean }>).detail;
+      cloudArtic = detail?.reset ? null : (detail?.artic ?? null);
+    };
+    window.addEventListener("chimera-cloud-articulation", onCloudArticulation);
+    const onCloudPlayback = (event: Event) => {''',
+    "Anatomy listen to server articulation frames")
+s = replace_once(s,
+    '''      const baseArtic = tele ? VoiceModel.articFromArray(tele.t.artic) : st.artic;
+      const mouthPulse = cloudAudioActive ? Math.abs(Math.sin(now / 92)) : 0;
+      const a = cloudAudioActive
+        ? { ...baseArtic, jaw: Math.max(baseArtic.jaw, 0.12 + mouthPulse * 0.72), lipAp: Math.max(baseArtic.lipAp, 0.04 + mouthPulse * 0.22) }
+        : baseArtic;''',
+    '''      const baseArtic = tele ? VoiceModel.articFromArray(tele.t.artic) : st.artic;
+      const mouthPulse = cloudAudioActive ? Math.abs(Math.sin(now / 92)) : 0;
+      const a = cloudArtic
+        ? { ...baseArtic, ...cloudArtic }
+        : cloudAudioActive
+          ? {
+              ...baseArtic,
+              jaw: Math.max(baseArtic.jaw, 0.12 + mouthPulse * 0.72),
+              lipAp: Math.max(baseArtic.lipAp, 0.04 + mouthPulse * 0.22),
+              tbX: baseArtic.tbX + Math.sin(now / 230) * 0.24,
+              tbY: baseArtic.tbY + Math.cos(now / 190) * 0.18,
+              ttY: baseArtic.ttY + Math.sin(now / 170) * 0.16,
+            }
+          : baseArtic;''',
+    "Apply full articulator frame to vocal tract")
+s = replace_once(s,
+    '      window.removeEventListener("chimera-cloud-playback", onCloudPlayback);\n      ro.disconnect();',
+    '      window.removeEventListener("chimera-cloud-playback", onCloudPlayback);\n      window.removeEventListener("chimera-cloud-articulation", onCloudArticulation);\n      ro.disconnect();',
+    "Anatomy articulation listener cleanup")
+p.write_text(s, encoding="utf-8")
+
+print("Hybrid cloud patch applied: remote piano, remote lyric/config rendering, and 17 synchronized mouth articulators.")
+
 print("Hybrid UI patch applied: original anatomy untouched; Play, Speak, Sing, Beatbox and Bestiary request server audio; local AudioContext startup disabled.")
