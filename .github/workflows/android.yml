@@ -280,7 +280,22 @@ jobs:
           old = 'build: { target: "es2022", sourcemap: true },'
           if old not in v: raise SystemExit("Vite build configuration anchor not found")
           p.write_text(v.replace(old, 'build: { target: "es2022", sourcemap: false },', 1))
-          print("Adaptive low-memory profile installed: <=2 GB uses 1x canvas, lower glow/particle cost, 30 FPS, and 32 kHz audio.")
+          # The prior 32 kHz profile still reported audio overload on the user's older phone.
+          p = Path("src/audio/AudioEngine.ts")
+          audio = p.read_text()
+          old = "const LIGHT_RATE = 32000;"
+          if old not in audio: raise SystemExit("LIGHT_RATE anchor not found")
+          audio = audio.replace(old, "const LIGHT_RATE = 22050;", 1)
+          p.write_text(audio)
+
+          # Smaller analysers also reduce extra CPU/memory for waveform and spectrum visuals.
+          p = Path("src/audio/AudioEngine.ts")
+          audio = p.read_text()
+          audio = audio.replace("const ANALYSER_SIZE = 4096;", "const ANALYSER_SIZE = 2048;", 1)
+          audio = audio.replace("const FAST_ANALYSER_SIZE = 2048;", "const FAST_ANALYSER_SIZE = 1024;", 1)
+          p.write_text(audio)
+
+          print("Adaptive low-memory profile installed: <=2 GB uses 1x canvas, lower glow/particle cost, 30 FPS, and 22.05 kHz audio.")
           PY
 
       - name: Build original CHIMERA app and offline WASM engine
