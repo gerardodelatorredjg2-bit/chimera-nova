@@ -174,14 +174,75 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
-          emulator-options: -no-window -no-audio -no-boot-anim -memory 3072 -wipe-data
+          emulator-options: -no-window -no-boot-anim -memory 3072 -wipe-data
           script: |
-            adb install app/build/outputs/apk/debug/app-debug.apk
+            set -e
+            APK=app/build/outputs/apk/debug/app-debug.apk
+            adb install "$APK"
             adb shell am start -n dev.chimeranova.app/.MainActivity
-            sleep 20
+            sleep 15
             adb shell dumpsys activity activities | grep -q 'dev.chimeranova.app/.MainActivity'
             adb shell pidof dev.chimeranova.app
-            adb logcat -d -t 2000 | grep -E 'chromium|WebView|AudioWorklet|WebAssembly' || true
+            adb logcat -c
+            adb shell uiautomator dump /sdcard/chimera-window.xml >/dev/null
+            adb pull /sdcard/chimera-window.xml chimera-window.xml >/dev/null
+            python3 - <<'PY'
+            import xml.etree.ElementTree as ET
+            root=ET.parse("chimera-window.xml").getroot()
+            nodes=list(root.iter("node"))
+            def find_text(label):
+                for n in nodes:
+                    if n.attrib.get("text","").strip()==label and n.attrib.get("clickable")=="true":
+                        b=n.attrib.get("bounds","").replace("][",",").replace("[","").replace("]","").split(",")
+                        if len(b)==4:
+                            x1,y1,x2,y2=map(int,b)
+                            return ((x1+x2)//2,(y1+y2)//2)
+                return None
+            play=find_text("Play")
+            breathe=find_text("Breathe")
+            with open("chimera-ui-targets.txt","w") as f:
+                if play: f.write(f"PLAY {play[0]} {play[1]}\\n")
+                if breathe: f.write(f"BREATHE {breathe[0]} {breathe[1]}\\n")
+            print("Detected accessible Play and Breathe controls:",bool(play),bool(breathe))
+            PY
+            if grep -q '^PLAY ' chimera-ui-targets.txt; then
+              read _ X Y < <(grep '^PLAY ' chimera-ui-targets.txt)
+              adb shell input tap "$X" "$Y"
+              sleep 3
+              adb shell uiautomator dump /sdcard/chimera-window.xml >/dev/null
+              adb pull /sdcard/chimera-window.xml chimera-window.xml >/dev/null
+              python3 - <<'PY'
+              import xml.etree.ElementTree as ET
+              root=ET.parse("chimera-window.xml").getroot()
+              for n in root.iter("node"):
+                  if n.attrib.get("text","").strip()=="Breathe" and n.attrib.get("clickable")=="true":
+                      b=n.attrib.get("bounds","").replace("][",",").replace("[","").replace("]","").split(",")
+                      x1,y1,x2,y2=map(int,b)
+                      open("breathe-target.txt","w").write(f"{(x1+x2)//2} {(y1+y2)//2}")
+                      break
+              PY
+            fi
+            if [ -f breathe-target.txt ]; then
+              read X Y < breathe-target.txt
+              adb shell input tap "$X" "$Y"
+            elif grep -q '^BREATHE ' chimera-ui-targets.txt; then
+              read _ X Y < <(grep '^BREATHE ' chimera-ui-targets.txt)
+              adb shell input tap "$X" "$Y"
+            else
+              echo "Breathe control not exposed by Android accessibility; sound-start result will be marked inconclusive."
+            fi
+            sleep 8
+            adb logcat -d -t 6000 | grep -E 'CHIMERA_TEST|CHIMERA_AUDIO|CHIMERA_WORKLET|CHIMERA_POINTER|CHIMERA_WORKLET_PROCESSOR_ERROR' | tee chimera-emulator-test.log
+            grep -q '"appReady":true' chimera-emulator-test.log
+            grep -q '"anatomyCanvas":true' chimera-emulator-test.log
+            if [ -f breathe-target.txt ] || grep -q '^BREATHE ' chimera-ui-targets.txt; then
+              grep -q 'CHIMERA_AUDIO_STATE running' chimera-emulator-test.log
+              grep -q 'CHIMERA_WORKLET_CREATED' chimera-emulator-test.log
+            fi
+
+      - name: Verify APK signature
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload offline APK
         uses: actions/upload-artifact@v4
