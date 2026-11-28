@@ -1,77 +1,134 @@
-import asyncio, os, subprocess, tempfile, zipfile
+import asyncio
+import json
+import os
+import re
+import subprocess
+import tempfile
 from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="CHIMERA Cloud Voice", version="1.1.0")
+app = FastAPI(title="CHIMERA Cloud Voice", version="1.2.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
 CHIMERA_ROOT = Path(os.getenv("CHIMERA_ROOT", "/opt/chimera"))
 BIN = Path(os.getenv("CHIMERA_BIN", "/usr/local/bin/chimera"))
-RENDER_TIMEOUT = int(os.getenv("RENDER_TIMEOUT", "180"))
+RENDER_TIMEOUT = int(os.getenv("RENDER_TIMEOUT", "300"))
 MAX_CHARS = int(os.getenv("MAX_CHARS", "5000"))
 RENDER_GATE = asyncio.Semaphore(1)
 BODIES = {"male", "female", "child"}
 CREATURES = {"songbird", "seal", "alligator", "elephant"}
+VOWELS = {"i", "e", "ɛ", "æ", "ɑ", "ɔ", "o", "u", "ʌ", "ɝ"}
+
 
 class SynthesisRequest(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     voice: str = Field(default="female", pattern="^(male|female|child)$")
+    lang: str = Field(default="en", pattern="^(en|tr)$")
+    ipa: bool = False
+
+
+class SingRequest(BaseModel):
+    lyrics: str = Field(min_length=1, max_length=5000)
+    voice: str = Field(default="female", pattern="^(male|female|child)$")
+    lang: str = Field(default="en", pattern="^(en|tr)$")
+    bpm: int = Field(default=110, ge=60, le=240)
+
 
 class RenderRequest(BaseModel):
     voice: str = Field(default="female", pattern="^(male|female|child)$")
 
+
 class BeatboxRequest(RenderRequest):
     preset: str = Field(default="Boots and cats", min_length=1, max_length=80)
+    bpm: int = Field(default=110, ge=60, le=240)
+
 
 class CreatureRequest(BaseModel):
     creature: str = Field(default="songbird", pattern="^(songbird|seal|alligator|elephant)$")
 
+
+class PlayRequest(RenderRequest):
+    vowel: str = Field(default="ɑ", pattern="^(i|e|ɛ|æ|ɑ|ɔ|o|u|ʌ|ɝ)$")
+
+
+class IpaRequest(RenderRequest):
+    ipa: str = Field(min_length=1, max_length=2000)
+
+
 @app.get("/")
 def root():
-    return {"service":"CHIMERA Cloud Voice","status":"online","health":"/health","docs":"/docs"}
+    return {"service": "CHIMERA Cloud Voice", "status": "online", "health": "/health", "docs": "/docs"}
+
 
 @app.get("/health")
 def health():
-    return {"status":"ok","engine_available":BIN.is_file(),"engine":"CHIMERA CLI","max_chars":MAX_CHARS,
-            "features":["speak","sing","beatbox","bestiary"]}
+    return {
+        "status": "ok",
+        "engine_available": BIN.is_file(),
+        "engine": "CHIMERA CLI",
+        "max_chars": MAX_CHARS,
+        "features": ["play", "speak", "sing", "beatbox", "bestiary"],
+    }
+
 
 @app.get("/catalog")
 def catalog():
-    return {"modes":["play","speak","sing","beatbox","bestiary"],
-            "voices":sorted(BODIES),
-            "creatures":[{"id":"songbird","name":"Songbird"},{"id":"seal","name":"Seal"},
-                         {"id":"alligator","name":"Alligator"},{"id":"elephant","name":"Elephant"}]}
+    return {
+        "modes": ["play", "speak", "sing", "beatbox", "bestiary"],
+        "voices": sorted(BODIES),
+        "creatures": [
+            {"id": "songbird", "name": "Songbird"},
+            {"id": "seal", "name": "Seal"},
+            {"id": "alligator", "name": "Alligator"},
+            {"id": "elephant", "name": "Elephant"},
+        ],
+        "vowels": sorted(VOWELS),
+    }
+
 
 def run_cli(args: list[str], cwd: Path):
     if not BIN.is_file():
         raise HTTPException(503, "CHIMERA engine is not installed")
     try:
-        result=subprocess.run([str(BIN), *args], cwd=str(cwd), capture_output=True,
-                              text=True, timeout=RENDER_TIMEOUT, check=False)
+        result = subprocess.run(
+            [str(BIN), *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=RENDER_TIMEOUT,
+            check=False,
+        )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "CHIMERA render timed out") from exc
     if result.returncode:
         raise HTTPException(502, (result.stderr or result.stdout or "CHIMERA render failed").strip()[-1000:])
     return result.stdout
 
-def valid_wav(path: Path) -> bytes:
-    if not path.is_file():
-        raise HTTPException(502, "CHIMERA did not create the expected WAV file")
-    data=path.read_bytes()
-    if len(data)<44 or data[:4]!=b"RIFF" or data[8:12]!=b"WAVE":
-        raise HTTPException(502, "Invalid WAV output")
-    return data
 
 def compress_wav(path: Path) -> Path:
-    """Convert PCM WAV to compact OGG Vorbis while preserving channels and sample rate."""
+    """Convert PCM WAV to compact OGG Vorbis while preserving sample rate/channels."""
     if not path.is_file():
         raise HTTPException(502, "CHIMERA did not create the expected WAV file")
-    output=path.with_suffix(".ogg")
+    output = path.with_suffix(".ogg")
     try:
-        result=subprocess.run(
-            ["ffmpeg","-hide_banner","-loglevel","error","-y","-i",str(path),
-             "-vn","-c:a","libvorbis","-q:a","4",str(output)],
-            capture_output=True,text=True,timeout=120,check=False
+        result = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(path),
+                "-vn", "-c:a", "libvorbis", "-q:a", "4", str(output),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
         )
     except FileNotFoundError as exc:
         raise HTTPException(503, "Audio compression is unavailable on the server") from exc
@@ -82,69 +139,154 @@ def compress_wav(path: Path) -> Path:
     path.unlink(missing_ok=True)
     return output
 
+
 def valid_ogg(path: Path) -> bytes:
     if not path.is_file():
         raise HTTPException(502, "CHIMERA did not create the expected compressed audio")
-    data=path.read_bytes()
-    if len(data)<32 or data[:4]!=b"OggS":
+    data = path.read_bytes()
+    if len(data) < 32 or data[:4] != b"OggS":
         raise HTTPException(502, "Invalid OGG output")
     return data
 
-def zip_folder(folder: Path) -> bytes:
-    from io import BytesIO
-    for wav in folder.rglob("*.wav"):
-        compress_wav(wav)
-    stream=BytesIO()
-    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in folder.rglob("*.ogg"):
-            archive.write(path, path.relative_to(folder))
-    data=stream.getvalue()
-    if not data:
-        raise HTTPException(502, "CHIMERA created no audio files")
-    return data
+
+def audio_response(data: bytes, filename: str) -> Response:
+    return Response(
+        data,
+        media_type="audio/ogg",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+async def render_audio(args: list[str], stem: Path, filename: str) -> Response:
+    await asyncio.to_thread(run_cli, args, CHIMERA_ROOT)
+    ogg = await asyncio.to_thread(compress_wav, stem.with_suffix(".wav"))
+    data = await asyncio.to_thread(valid_ogg, ogg)
+    return audio_response(data, filename)
+
 
 @app.post("/synthesize")
 async def synthesize(req: SynthesisRequest):
-    phrase=req.text.strip()
+    phrase = req.text.strip()
     if not phrase:
         raise HTTPException(422, "Text cannot be blank")
-    if len(phrase)>MAX_CHARS:
+    if len(phrase) > MAX_CHARS:
         raise HTTPException(413, f"Text limit is {MAX_CHARS} characters")
     async with RENDER_GATE:
         with tempfile.TemporaryDirectory(prefix="chimera-cloud-") as tmp:
-            folder=Path(tmp)
-            await asyncio.to_thread(run_cli, ["render","text",str(folder/"voice"),phrase,req.voice], CHIMERA_ROOT)
-            ogg=await asyncio.to_thread(compress_wav, folder/"voice.wav")
-            audio=await asyncio.to_thread(valid_ogg, ogg)
-    return Response(audio, media_type="audio/ogg", headers={"Content-Disposition":'attachment; filename="chimera.ogg"',"Cache-Control":"no-store"})
+            stem = Path(tmp) / "voice"
+            if req.ipa:
+                args = ["render", "speech", str(stem), phrase, req.voice]
+            elif req.lang == "tr":
+                args = ["render", "turkish", str(stem), phrase, req.voice]
+            else:
+                args = ["render", "text", str(stem), phrase, req.voice]
+            await asyncio.to_thread(run_cli, args, CHIMERA_ROOT)
+            ogg = await asyncio.to_thread(compress_wav, stem.with_suffix(".wav"))
+            audio = await asyncio.to_thread(valid_ogg, ogg)
+    return audio_response(audio, "chimera-speech.ogg")
+
+
+@app.post("/render/ipa")
+async def render_ipa(req: IpaRequest):
+    async with RENDER_GATE:
+        with tempfile.TemporaryDirectory(prefix="chimera-ipa-") as tmp:
+            stem = Path(tmp) / "ipa"
+            await asyncio.to_thread(
+                run_cli, ["render", "speech", str(stem), req.ipa, req.voice], CHIMERA_ROOT
+            )
+            ogg = await asyncio.to_thread(compress_wav, stem.with_suffix(".wav"))
+            audio = await asyncio.to_thread(valid_ogg, ogg)
+    return audio_response(audio, "chimera-ipa.ogg")
+
+
+@app.post("/render/play")
+async def render_play(req: PlayRequest):
+    phrase = f"ˈ{req.vowel} / ˈ{req.vowel} / ˈ{req.vowel}"
+    async with RENDER_GATE:
+        with tempfile.TemporaryDirectory(prefix="chimera-play-") as tmp:
+            stem = Path(tmp) / "play"
+            await asyncio.to_thread(
+                run_cli, ["render", "speech", str(stem), phrase, req.voice], CHIMERA_ROOT
+            )
+            ogg = await asyncio.to_thread(compress_wav, stem.with_suffix(".wav"))
+            audio = await asyncio.to_thread(valid_ogg, ogg)
+    return audio_response(audio, "chimera-play.ogg")
+
 
 @app.post("/render/sing")
-async def render_songs(req: RenderRequest):
+async def render_sing(req: SingRequest):
+    lyrics = req.lyrics.strip()
+    if not lyrics:
+        raise HTTPException(422, "Lyrics cannot be blank")
     async with RENDER_GATE:
-        with tempfile.TemporaryDirectory(prefix="chimera-songs-") as tmp:
-            folder=Path(tmp); out=folder/"songs"; out.mkdir()
-            await asyncio.to_thread(run_cli, ["render","song",str(out),req.voice], CHIMERA_ROOT)
-            archive=await asyncio.to_thread(zip_folder, folder)
-    return Response(archive, media_type="application/zip",
-                    headers={"Content-Disposition":'attachment; filename="chimera-songs.zip"',"Cache-Control":"no-store"})
+        with tempfile.TemporaryDirectory(prefix="chimera-sing-") as tmp:
+            folder = Path(tmp)
+            syllable_json = await asyncio.to_thread(
+                run_cli, ["syllables", lyrics, req.lang], CHIMERA_ROOT
+            )
+            try:
+                syllables = json.loads(syllable_json)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(502, "CHIMERA returned invalid syllable data") from exc
+            if not isinstance(syllables, list) or not syllables:
+                raise HTTPException(422, "The lyrics produced no singable syllables")
+            if len(syllables) > 350:
+                raise HTTPException(413, "Song is too long; limit it to 350 syllables")
+            scale = [60, 62, 64, 67, 69, 67, 64, 62]
+            notes = [[scale[i % len(scale)], 0.5] for i in range(len(syllables))]
+            melody = {
+                "bpm": req.bpm,
+                "vibrato": 35,
+                "lyrics": lyrics,
+                "lang": req.lang,
+                "notes": notes,
+                "t0": 0.3,
+            }
+            input_file = folder / "lyrics.json"
+            input_file.write_text(json.dumps(melody, ensure_ascii=False), encoding="utf-8")
+            stem = folder / "song"
+            await asyncio.to_thread(
+                run_cli, ["render", "notes", str(input_file), str(stem), req.voice], CHIMERA_ROOT
+            )
+            ogg = await asyncio.to_thread(compress_wav, stem.with_suffix(".wav"))
+            audio = await asyncio.to_thread(valid_ogg, ogg)
+    return audio_response(audio, "chimera-song.ogg")
+
 
 @app.post("/render/beatbox")
 async def render_beatbox(req: BeatboxRequest):
     async with RENDER_GATE:
         with tempfile.TemporaryDirectory(prefix="chimera-beatbox-") as tmp:
-            folder=Path(tmp); out=folder/"beatbox"; out.mkdir()
-            await asyncio.to_thread(run_cli, ["render","beatbox",str(out),req.preset,req.voice], CHIMERA_ROOT)
-            archive=await asyncio.to_thread(zip_folder, folder)
-    return Response(archive, media_type="application/zip",
-                    headers={"Content-Disposition":'attachment; filename="chimera-beatbox.zip"',"Cache-Control":"no-store"})
+            folder = Path(tmp)
+            log = await asyncio.to_thread(
+                run_cli,
+                ["render", "beatbox", str(folder), req.preset, req.voice, str(req.bpm), "2"],
+                CHIMERA_ROOT,
+            )
+            match = re.search(r"->\s*(.+\.wav)", log)
+            if not match:
+                raise HTTPException(502, "CHIMERA did not report its beatbox output file")
+            wav_path = Path(match.group(1).strip())
+            if not wav_path.is_absolute():
+                wav_path = CHIMERA_ROOT / wav_path
+            ogg = await asyncio.to_thread(compress_wav, wav_path)
+            audio = await asyncio.to_thread(valid_ogg, ogg)
+    return audio_response(audio, "chimera-beatbox.ogg")
+
 
 @app.post("/render/creature")
 async def render_creature(req: CreatureRequest):
     async with RENDER_GATE:
         with tempfile.TemporaryDirectory(prefix="chimera-creature-") as tmp:
-            folder=Path(tmp); out=folder/"creatures"; out.mkdir()
-            await asyncio.to_thread(run_cli, ["render","creature",req.creature,str(out)], CHIMERA_ROOT)
-            ogg=await asyncio.to_thread(compress_wav, out/f"{req.creature}.wav")
-            audio=await asyncio.to_thread(valid_ogg, ogg)
-    return Response(audio, media_type="audio/ogg",
-                    headers={"Content-Disposition":f'attachment; filename="{req.creature}.ogg"',"Cache-Control":"no-store"})
+            folder = Path(tmp)
+            out = folder / "creatures"
+            out.mkdir()
+            await asyncio.to_thread(
+                run_cli, ["render", "creature", req.creature, str(out)], CHIMERA_ROOT
+            )
+            ogg = await asyncio.to_thread(compress_wav, out / f"{req.creature}.wav")
+            audio = await asyncio.to_thread(valid_ogg, ogg)
+    return audio_response(audio, f"{req.creature}.ogg")
