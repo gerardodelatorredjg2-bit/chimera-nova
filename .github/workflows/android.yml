@@ -310,7 +310,7 @@ jobs:
           import { V } from "../colors.ts";
           import type { Slot } from "../render/readouts.ts";
 
-          export interface FaceView { X(p: {x:number;y:number}): number; Y(p: {x:number;y:number}): number; pxPerCm: number; }
+          import type { FaceView } from "../render/anatomy.ts";
           export type SlotsFn = (m: VoiceModel, a: HumanArtic, f: HumanFrame, formants: number[], tele: TelemetryMessage | null) => Slot[];
           export type InfoFn = (m: VoiceModel, f: HumanFrame, tele: TelemetryMessage | null) => string[];
           export type OverlayFn = (ctx: CanvasRenderingContext2D, r: FaceView, m: VoiceModel, f: HumanFrame, a: HumanArtic, size: { w: number; h: number; dt: number }) => void;
