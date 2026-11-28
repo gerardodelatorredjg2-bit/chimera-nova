@@ -70,15 +70,11 @@ jobs:
                   raise SystemExit("Expected upstream UI section not found: " + old[:100])
               s = s.replace(old, new, 1)
 
-          s, n = re.subn(
-              r'/\*\* the show to play, from `\?show=<id>`.*?\n}\n\n(?=function TopBar)',
-              '',
-              s,
-              count=1,
-              flags=re.S,
-          )
-          if n != 1:
-              raise SystemExit("Could not remove the 3D duet route")
+          route_start = s.find("/** the show to play")
+          route_end = s.find("function TopBar()", route_start)
+          if route_start < 0 or route_end < 0:
+              raise SystemExit("Could not find the original duet route")
+          s = s[:route_start] + s[route_end:]
 
           block = '''      <Suspense fallback={null}>
                 {bestiary ? <CreatureView /> : mode === "speak" ? <Face slots={speechSlots} info={speechInfo} overlay={speechWords} /> : mode === "sing" ? <Face info={singInfo} overlay={singWords} /> : mode === "beatbox" ? <Face slots={beatSlots} info={beatInfo} showFormants={false} /> : <Face />}
