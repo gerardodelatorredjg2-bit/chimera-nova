@@ -1,4 +1,4 @@
-FROM rust:1.85-bookworm AS engine-build
+FROM rust:1.88-bookworm AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 https://github.com/jamesondh/chimera-vocal-synth.git /opt/chimera
 WORKDIR /opt/chimera
