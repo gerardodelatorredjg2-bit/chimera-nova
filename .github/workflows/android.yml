@@ -61,7 +61,7 @@ jobs:
         working-directory: upstream/chimera-vocal-synth
         run: |
           bun run test
-          bun run build
+          VITE_CLOUD_SYNTH=true bun run build
 
       - name: Package the original CHIMERA web interface into the APK
         run: |
