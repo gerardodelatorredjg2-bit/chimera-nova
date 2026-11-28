@@ -166,8 +166,10 @@ jobs:
               }
               return;
             }
-            const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-            const lowMemory = deviceMemory <= 2;
+            const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+            const lowMemory = deviceMemory === undefined
+              ? /Android/i.test(navigator.userAgent)
+              : deviceMemory <= 2;
             await this.build(lowMemory ? LIGHT_RATE : FULL_RATE);
             if (lowMemory) {
               this.light = true;
@@ -210,8 +212,10 @@ jobs:
           old = """    const canvas = ref.current!;
               const ctx = canvas.getContext("2d")!;"""
           new = """    const canvas = ref.current!;
-              const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-              const lowMemory = deviceMemory <= 2;
+              const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+              const lowMemory = deviceMemory === undefined
+                ? /Android/i.test(navigator.userAgent)
+                : deviceMemory <= 2;
               const maxDpr = lowMemory ? 1 : 1.25;
               const glowDown = lowMemory ? 8 : 6;
               const ctx = canvas.getContext("2d")!;"""
@@ -251,8 +255,10 @@ jobs:
           new = """    const canvas = canvasRef.current!;
               const ctx = canvas.getContext("2d")!;
               const wrap = wrapRef.current!;
-              const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-              const lowMemory = deviceMemory <= 2;
+              const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+              const lowMemory = deviceMemory === undefined
+                ? /Android/i.test(navigator.userAgent)
+                : deviceMemory <= 2;
               const maxDpr = lowMemory ? 1 : 1.25;
               const r = new AnatomyRenderer(lowMemory ? 72 : 170);
               const glow = new Glow(2, lowMemory ? 0.68 : 0.75, lowMemory ? 8 : 6);"""
