@@ -468,11 +468,11 @@ p.write_text(s, encoding="utf-8")
 p, s = read("ui/store.ts")
 s = replace_once(s,
     'import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";',
-    'import { cloudVoice, playCloudMelody, stopCloud } from "./cloudAudio.ts";\\nimport { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";\\n\\nconst CLOUD_SYNTH = (import.meta as ImportMeta & { env?: { VITE_CLOUD_SYNTH?: string } }).env?.VITE_CLOUD_SYNTH === "true";',
+    'import { cloudVoice, playCloudMelody, stopCloud } from "./cloudAudio.ts";\nimport { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";\n\nconst CLOUD_SYNTH = (import.meta as ImportMeta & { env?: { VITE_CLOUD_SYNTH?: string } }).env?.VITE_CLOUD_SYNTH === "true";',
     "Store cloud keyboard import")
 s = replace_once(s,
-    '  start: () => {\\n    if (get().started)',
-    '  start: () => {\\n    if (CLOUD_SYNTH) { get().startUi(); return Promise.resolve(); }\\n    if (get().started)',
+    '  start: () => {\n    if (get().started)',
+    '  start: () => {\n    if (CLOUD_SYNTH) { get().startUi(); return Promise.resolve(); }\n    if (get().started)',
     "Cloud builds use UI-only startup")
 
 s = replace_function(s, '  noteOn: (midi, velocity = 96) => {', '  noteOff: (midi) => {',
@@ -550,8 +550,8 @@ r'''  noteOff: (midi) => {
 ''',
 "Preserve upstream note release semantics and gate cloud note release")
 s = replace_once(s,
-    '    void get().start();\\n    connectMidi({\\n      noteOn: (n, v) => {\\n        void get().start();',
-    '    if (!CLOUD_SYNTH) void get().start();\\n    connectMidi({\\n      noteOn: (n, v) => {\\n        if (!CLOUD_SYNTH) void get().start();',
+    '    void get().start();\n    connectMidi({\n      noteOn: (n, v) => {\n        void get().start();',
+    '    if (!CLOUD_SYNTH) void get().start();\n    connectMidi({\n      noteOn: (n, v) => {\n        if (!CLOUD_SYNTH) void get().start();',
     "MIDI must not initialize local audio in cloud builds")
 p.write_text(s, encoding="utf-8")
 
