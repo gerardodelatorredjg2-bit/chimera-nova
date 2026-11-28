@@ -44,8 +44,8 @@ class MainActivity : Activity() {
             hint = "Escribe lo que quieres que diga (máx. 300 caracteres)"
             setText("Hola, esta voz se genera en la nube.")
             minLines = 4; maxLines = 7; gravity = Gravity.TOP
-            setTextColor(android.graphics.Color.WHITE); setHintTextColor(0xffaaaaaa)
-            setBackgroundColor(0xff24282d); setPadding(dp(12), dp(12), dp(12), dp(12))
+            setTextColor(android.graphics.Color.WHITE); setHintTextColor(android.graphics.Color.rgb(170, 170, 170))
+            setBackgroundColor(android.graphics.Color.rgb(36, 40, 45)); setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         root.addView(textInput, LinearLayout.LayoutParams(-1, dp(130)))
         voice = Spinner(this).apply {
