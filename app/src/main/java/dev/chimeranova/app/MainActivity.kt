@@ -41,7 +41,7 @@ class MainActivity : Activity() {
         root.addView(label("CHIMERA Nova", 26f))
         root.addView(label("Voz 100% online · procesamiento en servidor", 14f).apply { setPadding(0, dp(8), 0, dp(18)) })
         textInput = EditText(this).apply {
-            hint = "Escribe lo que quieres que diga (máx. 300 caracteres)"
+            hint = "Escribe lo que quieres que diga (máx. 5,000 caracteres)"
             setText("Hola, esta voz se genera en la nube.")
             minLines = 4; maxLines = 7; gravity = Gravity.TOP
             setTextColor(android.graphics.Color.WHITE); setHintTextColor(android.graphics.Color.rgb(170, 170, 170))
@@ -95,7 +95,7 @@ class MainActivity : Activity() {
     private fun synthesize() {
         val phrase = textInput.text.toString().trim()
         if (phrase.isEmpty()) { status.text = "Escribe un texto."; return }
-        if (phrase.length > 300) { status.text = "Máximo 300 caracteres."; return }
+        if (phrase.length > 5000) { status.text = "Máximo 5,000 caracteres."; return }
         generate.isEnabled = false; play.isEnabled = false; status.text = "Generando en el servidor…"
         executor.execute {
             var conn: HttpURLConnection? = null
@@ -111,8 +111,8 @@ class MainActivity : Activity() {
                     throw IllegalStateException(error)
                 }
                 val bytes = conn.inputStream.use { it.readBytes() }
-                if (bytes.size < 44 || String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" || String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE") throw IllegalStateException("WAV inválido")
-                val file = File(cacheDir, "chimera-cloud.wav")
+                if (bytes.size < 32 || String(bytes, 0, 4, Charsets.US_ASCII) != "OggS") throw IllegalStateException("Audio OGG inválido")
+                val file = File(cacheDir, "chimera-cloud.ogg")
                 file.writeBytes(bytes); audioFile = file
                 runOnUiThread { status.text = "Audio generado online (" + (bytes.size / 1024) + " KB)."; play.isEnabled = true; generate.isEnabled = true }
             } catch (e: Exception) {
