@@ -1,5 +1,5 @@
 name: CHIMERA Nova Cloud APK
-run-name: CHIMERA Nova Cloud APK release build
+run-name: Build cloud-only Android APK
 on:
   push:
     branches: [main]
@@ -12,17 +12,11 @@ permissions:
   contents: write
 jobs:
   build-cloud-apk:
-    name: Build cloud-enabled Android APK
+    name: Build cloud-only Android APK
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Android shell
+      - name: Checkout
         uses: actions/checkout@v4
-      - name: Checkout original CHIMERA web engine
-        uses: actions/checkout@v4
-        with:
-          repository: jamesondh/chimera-vocal-synth
-          ref: 720b2412a8bd7bef329e9a6408f6fde0c2cab8b7
-          path: upstream/chimera-vocal-synth
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -34,25 +28,6 @@ jobs:
           packages: platform-tools
       - name: Install Android platform and build tools
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Set up Rust and WebAssembly target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-      - name: Install CHIMERA dependencies
-        working-directory: upstream/chimera-vocal-synth
-        run: bun install --frozen-lockfile
-      - name: Build upstream web interface and WASM engine
-        working-directory: upstream/chimera-vocal-synth
-        run: bun run build
-      - name: Package assets into APK
-        run: |
-          rm -rf app/src/main/assets
-          mkdir -p app/src/main/assets
-          cp -a upstream/chimera-vocal-synth/dist/. app/src/main/assets/
-          cp upstream/chimera-vocal-synth/LICENSE app/src/main/assets/CHIMERA-UPSTREAM-LICENSE.txt
-          test -s app/src/main/assets/index.html
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -61,10 +36,10 @@ jobs:
         run: gradle --no-daemon testDebugUnitTest assembleDebug
       - name: Verify APK signature
         run: '$ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk'
-      - name: Upload cloud APK
+      - name: Upload cloud APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: chimera-nova-hf-cloud-apk
+          name: chimera-nova-cloud-only-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
