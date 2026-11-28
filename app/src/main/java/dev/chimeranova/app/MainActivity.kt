@@ -73,8 +73,16 @@ class MainActivity : Activity() {
                             (() => {
                               if (window.__chimeraProbeInstalled) return;
                               window.__chimeraProbeInstalled = true;
-                              const probe = window.__chimeraProbe = { context: null, worklets: 0, pointerDowns: 0 };
+                              const probe = window.__chimeraProbe = { context: null, worklets: 0, pointerDowns: 0, analysers: [] };
                               const AC = window.AudioContext;
+                              if (AC && AC.prototype.createAnalyser) {
+                                const originalAnalyser = AC.prototype.createAnalyser;
+                                AC.prototype.createAnalyser = function(...args) {
+                                  const analyser = originalAnalyser.apply(this, args);
+                                  probe.analysers.push(analyser);
+                                  return analyser;
+                                };
+                              }
                               if (AC) window.AudioContext = new Proxy(AC, {
                                 construct(Target, args) {
                                   const ctx = new Target(...args);
@@ -103,12 +111,22 @@ class MainActivity : Activity() {
                                 attach();
                                 const root = document.querySelector("#root");
                                 const canvas = document.querySelector(".anatomy canvas");
+                                const analyser = probe.analysers.find(a => a.fftSize === 2048);
+                                let audioRms = null;
+                                if (analyser) {
+                                  const samples = new Float32Array(analyser.fftSize);
+                                  analyser.getFloatTimeDomainData(samples);
+                                  let sum = 0;
+                                  for (const sample of samples) sum += sample * sample;
+                                  audioRms = Math.sqrt(sum / samples.length);
+                                }
                                 console.info("CHIMERA_TEST " + JSON.stringify({
                                   appReady: !!root && !!root.firstElementChild,
                                   anatomyCanvas: !!canvas,
                                   breatheButton: Array.from(document.querySelectorAll("button")).some(b => b.innerText.toLowerCase().includes("breathe")),
                                   audioState: probe.context ? probe.context.state : "not-created",
                                   workletNodes: probe.worklets,
+                                  audioRms: audioRms,
                                   pointerDowns: probe.pointerDowns,
                                   touchAction: canvas ? getComputedStyle(canvas).touchAction : "missing"
                                 }));
