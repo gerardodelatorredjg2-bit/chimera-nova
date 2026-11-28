@@ -124,6 +124,29 @@ jobs:
           print("Android UI locked to the original 2D anatomy view.")
           PY
 
+      - name: Patch touch handling for mobile
+        working-directory: upstream/chimera-vocal-synth
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/ui/components/AnatomyView.tsx")
+          s = p.read_text()
+          old = "let bd = 22 / r.pxPerCm; // 22 px hit radius"
+          if old not in s: raise SystemExit("touch hit-radius anchor not found")
+          s = s.replace(old, "let bd = 38 / r.pxPerCm; // larger phone-friendly touch target", 1)
+          old = "(e.target as Element).setPointerCapture(e.pointerId);"
+          if old not in s: raise SystemExit("pointer-capture anchor not found")
+          s = s.replace(old, "canvasRef.current!.setPointerCapture(e.pointerId);", 1)
+          old = "if (!r || !m || !useStore.getState().started) return;"
+          if old not in s: raise SystemExit("drag-start gate not found")
+          s = s.replace(old, "if (!r || !m) return;", 1)
+          old = "if (dragRef.current) (e.target as Element).releasePointerCapture?.(e.pointerId);"
+          if old not in s: raise SystemExit("pointer-release anchor not found")
+          s = s.replace(old, "if (dragRef.current) { try { canvasRef.current!.releasePointerCapture(e.pointerId); } catch {} }", 1)
+          p.write_text(s)
+          print("Mobile touch: 38 px hit radius, capture on canvas, articulation moves before audio startup completes.")
+          PY
+
       - name: Build original CHIMERA app and offline WASM engine
         working-directory: upstream/chimera-vocal-synth
         run: bun run build
@@ -144,6 +167,21 @@ jobs:
 
       - name: Build universal offline APK
         run: gradle --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Smoke test on Android emulator with 3 GB RAM
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -no-audio -no-boot-anim -memory 3072 -wipe-data
+          script: |
+            adb install app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -n dev.chimeranova.app/.MainActivity
+            sleep 20
+            adb shell dumpsys activity activities | grep -q 'dev.chimeranova.app/.MainActivity'
+            adb shell pidof dev.chimeranova.app
+            adb logcat -d -t 2000 | grep -E 'chromium|WebView|AudioWorklet|WebAssembly' || true
 
       - name: Upload offline APK
         uses: actions/upload-artifact@v4
