@@ -20,3 +20,15 @@ jobs:
         run: python -m py_compile cloud-server/app.py
       - name: Build server image
         run: docker build -t chimera-cloud-test cloud-server
+      - name: Package Hugging Face Space files
+        run: |
+          mkdir -p hf-space
+          cp cloud-server/README.md cloud-server/Dockerfile cloud-server/app.py cloud-server/requirements.txt hf-space/
+          (cd hf-space && zip -9 ../chimera-nova-hf-space.zip ./*)
+      - name: Upload Hugging Face Space package
+        uses: actions/upload-artifact@v4
+        with:
+          name: chimera-nova-hf-space
+          path: chimera-nova-hf-space.zip
+          if-no-files-found: error
+          retention-days: 14
