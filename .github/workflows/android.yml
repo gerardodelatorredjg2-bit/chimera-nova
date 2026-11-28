@@ -298,6 +298,77 @@ jobs:
           print("Adaptive low-memory profile installed: <=2 GB uses 1x canvas, lower glow/particle cost, 30 FPS, and 22.05 kHz audio.")
           PY
 
+      - name: Replace animated anatomy with a lightweight animated face
+        working-directory: upstream/chimera-vocal-synth
+        run: |
+          cat > src/ui/components/AnatomyView.tsx <<'EOF_FACE'
+          import { useEffect, useRef } from "react";
+          import { engine } from "../../audio/AudioEngine.ts";
+
+          export function AnatomyView(_props: { slots?: unknown; info?: unknown; showFormants?: boolean; overlay?: unknown }) {
+            const canvasRef = useRef<HTMLCanvasElement>(null);
+            useEffect(() => {
+              const canvas = canvasRef.current!;
+              const ctx = canvas.getContext("2d", { alpha: false })!;
+              let w = 0, h = 0, dpr = 1, raf = 0, last = 0;
+              const resize = () => {
+                const b = canvas.getBoundingClientRect();
+                w = b.width; h = b.height;
+                dpr = Math.min(1.75, window.devicePixelRatio || 1);
+                canvas.width = Math.max(1, Math.round(w*dpr));
+                canvas.height = Math.max(1, Math.round(h*dpr));
+              };
+              const ro = new ResizeObserver(resize);
+              ro.observe(canvas);
+              resize();
+              const draw = (now: number) => {
+                if (now-last < 33) { raf=requestAnimationFrame(draw); return; }
+                last=now;
+                const s=Math.min(w,h)*0.44, cx=w/2, cy=h/2;
+                ctx.setTransform(dpr,0,0,dpr,0,0);
+                ctx.fillStyle="#050912"; ctx.fillRect(0,0,w,h);
+                const bg=ctx.createRadialGradient(cx,cy,0,cx,cy,Math.max(w,h)*0.7);
+                bg.addColorStop(0,"#10283b"); bg.addColorStop(1,"#050912");
+                ctx.fillStyle=bg; ctx.fillRect(0,0,w,h);
+                ctx.save(); ctx.translate(cx,cy);
+                ctx.shadowBlur=24; ctx.shadowColor="#38bdf8";
+                ctx.lineWidth=2; ctx.strokeStyle="#6dd5ff";
+                const face=ctx.createRadialGradient(-s*.25,-s*.35,s*.1,0,0,s*1.25);
+                face.addColorStop(0,"#f5d5bc"); face.addColorStop(1,"#a56f65");
+                ctx.fillStyle=face; ctx.beginPath(); ctx.ellipse(0,0,s*.78,s,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+                ctx.shadowBlur=0;
+                ctx.fillStyle="#37231f";
+                ctx.beginPath(); ctx.ellipse(-s*.25,-s*.18,s*.09,s*.055,0,0,Math.PI*2); ctx.fill();
+                ctx.beginPath(); ctx.ellipse(s*.25,-s*.18,s*.09,s*.055,0,0,Math.PI*2); ctx.fill();
+                ctx.strokeStyle="#70463e"; ctx.lineWidth=3;
+                ctx.beginPath(); ctx.moveTo(0,-s*.06); ctx.quadraticCurveTo(s*.06,s*.1,0,s*.18); ctx.stroke();
+                const level=Math.min(1,engine.level()*9);
+                const open=Math.max(0.045,Math.min(0.42,0.06+level*0.34));
+                const mw=s*.31, mh=s*open;
+                ctx.shadowColor="#fb7185"; ctx.shadowBlur=8;
+                ctx.fillStyle="#6d2332"; ctx.strokeStyle="#f08a98"; ctx.lineWidth=2.2;
+                ctx.beginPath(); ctx.ellipse(0,s*.37,mw,mh,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+                if(open>0.12){ ctx.shadowBlur=0; ctx.fillStyle="#f5a6b3"; ctx.beginPath(); ctx.ellipse(0,s*.37+mh*.52,mw*.65,mh*.28,0,0,Math.PI*2); ctx.fill(); }
+                ctx.restore();
+                raf=requestAnimationFrame(draw);
+              };
+              raf=requestAnimationFrame(draw);
+              return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+            },[]);
+            return <div className="anatomy face-only"><canvas ref={canvasRef} aria-label="Animated face with mouth movement" /></div>;
+          }
+          EOF_FACE
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("src/ui/App.tsx")
+          s=p.read_text()
+          old='''<Screen className="left" focus lead={bestiary ? undefined : <BodyControl />} label={bestiary ? "Live creature airway" : "Live vocal tract"} tools={<ViewToggles />}>'''
+          new='''<Screen className="left" focus label={bestiary ? "Live creature" : "Live face"} tools={null}>'''
+          if old not in s: raise SystemExit("left screen controls anchor not found")
+          s=s.replace(old,new,1)
+          p.write_text(s)
+          print("Removed the airway cutaway, airflow particles and articulator animation. Only the face/mouth visual remains.")
+          PY
       - name: Build original CHIMERA app and offline WASM engine
         working-directory: upstream/chimera-vocal-synth
         run: bun run build
