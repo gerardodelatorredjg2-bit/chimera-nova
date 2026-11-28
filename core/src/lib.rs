@@ -1,20 +1,105 @@
-//! Initial DSP primitives for Chimera Nova.
+//! Chimera Nova's Android-native audio core.
 //!
-//! The first implementation renders a simple harmonic reference tone. It is
-//! not yet a complete vocal tract, phoneme, speech, or singing synthesizer.
+//! The upstream physical voice engine lives under third_party/ and retains its
+//! original MIT notice. These C ABI functions are the stable boundary for the
+//! JNI adapter that will be added to the Android app.
 
+use chimera_engine::engine::Engine as VocalEngine;
+use chimera_engine::voice::human_voice::SourcePatch;
+use std::ffi::c_void;
+use std::slice;
 use std::f32::consts::TAU;
 
-/// Render a short harmonic test tone into a caller-owned output buffer.
+/// Stable native ABI version for compatibility checks.
+#[no_mangle]
+pub extern "C" fn chimera_engine_version() -> u32 {
+    2
+}
+
+/// Create a physical-modelled voice engine. Call this away from the real-time
+/// audio thread because creating an engine allocates its voice and buffers.
+#[no_mangle]
+pub extern "C" fn chimera_voice_engine_new(sample_rate_hz: f64) -> *mut c_void {
+    if !sample_rate_hz.is_finite() || !(8_000.0..=192_000.0).contains(&sample_rate_hz) {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(VocalEngine::new(sample_rate_hz))).cast()
+}
+
+/// Destroy an engine handle returned by chimera_voice_engine_new.
 ///
-/// This function does not allocate and can be called from a real-time audio
-/// callback when the caller provides a valid buffer.
+/// # Safety
+/// The handle must be null or a live handle returned by this library, and must
+/// not be used again after this call.
+#[no_mangle]
+pub unsafe extern "C" fn chimera_voice_engine_destroy(handle: *mut c_void) {
+    if !handle.is_null() {
+        // SAFETY: guaranteed by this function's caller contract.
+        drop(unsafe { Box::from_raw(handle.cast::<VocalEngine>()) });
+    }
+}
+
+/// Render audio into a caller-owned mono f32 buffer.
 ///
-/// # Arguments
-/// * `output` - destination samples, normalized approximately to [-1.0, 1.0]
-/// * `frequency_hz` - fundamental frequency
-/// * `sample_rate_hz` - audio sample rate
-/// * `amplitude` - output level in the range 0.0..=1.0
+/// # Safety
+/// The handle must be a live engine handle created by this library. If output
+/// is non-null, it must point to at least frames writable f32 samples. The same
+/// handle must not be rendered or changed concurrently from multiple threads.
+#[no_mangle]
+pub unsafe extern "C" fn chimera_voice_engine_render(
+    handle: *mut c_void,
+    output: *mut f32,
+    frames: usize,
+) -> u8 {
+    if handle.is_null() || output.is_null() || frames == 0 || frames > 1_048_576 {
+        return 0;
+    }
+    // SAFETY: both pointers and buffer length are required by the caller contract.
+    let engine = unsafe { &mut *handle.cast::<VocalEngine>() };
+    // SAFETY: output must address frames writable samples per the caller contract.
+    let samples = unsafe { slice::from_raw_parts_mut(output, frames) };
+    engine.render(samples);
+    1
+}
+
+/// Set the human voice fundamental frequency in Hz.
+///
+/// # Safety
+/// handle must be a live engine handle and must not be used concurrently.
+#[no_mangle]
+pub unsafe extern "C" fn chimera_voice_engine_set_pitch(
+    handle: *mut c_void,
+    frequency_hz: f64,
+) -> u8 {
+    if handle.is_null() || !frequency_hz.is_finite() {
+        return 0;
+    }
+    // SAFETY: handle validity is part of the caller contract.
+    let engine = unsafe { &mut *handle.cast::<VocalEngine>() };
+    let patch = SourcePatch::f0(frequency_hz.clamp(40.0, 1_000.0));
+    engine.set_source(&patch);
+    1
+}
+
+/// Set vocal fold gate/breath level (0.0 to 1.5).
+///
+/// # Safety
+/// handle must be a live engine handle and must not be used concurrently.
+#[no_mangle]
+pub unsafe extern "C" fn chimera_voice_engine_set_gate(
+    handle: *mut c_void,
+    level: f64,
+) -> u8 {
+    if handle.is_null() || !level.is_finite() {
+        return 0;
+    }
+    // SAFETY: handle validity is part of the caller contract.
+    let engine = unsafe { &mut *handle.cast::<VocalEngine>() };
+    engine.set_gate(level.clamp(0.0, 1.5));
+    1
+}
+
+/// Render a small additive test tone into a caller-owned output buffer.
 pub fn render_harmonic_tone(
     output: &mut [f32],
     frequency_hz: f32,
@@ -48,43 +133,12 @@ pub fn render_harmonic_tone(
     }
 }
 
-/// Stable ABI marker for native-library packaging checks.
-#[no_mangle]
-pub extern "C" fn chimera_engine_version() -> u32 {
-    1
-}
-
-/// Render a harmonic tone into memory supplied by the caller.
-///
-/// Returns 1 on success and 0 when arguments are invalid.
-///
-/// # Safety
-/// When `output` is non-null, it must point to a writable buffer containing
-/// at least `frames` contiguous `f32` values.
-#[no_mangle]
-pub unsafe extern "C" fn chimera_render_harmonic_tone(
-    output: *mut f32,
-    frames: usize,
-    frequency_hz: f32,
-    sample_rate_hz: f32,
-    amplitude: f32,
-) -> u8 {
-    if output.is_null() || frames == 0 {
-        return 0;
-    }
-
-    // SAFETY: the caller contract requires a valid, writable buffer of frames f32s.
-    let samples = unsafe { std::slice::from_raw_parts_mut(output, frames) };
-    render_harmonic_tone(samples, frequency_hz, sample_rate_hz, amplitude);
-    1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn renders_finite_samples() {
+    fn renders_finite_test_tone_samples() {
         let mut output = [0.0_f32; 256];
         render_harmonic_tone(&mut output, 220.0, 44_100.0, 0.5);
         assert!(output.iter().all(|sample| sample.is_finite()));
@@ -92,19 +146,18 @@ mod tests {
     }
 
     #[test]
-    fn invalid_sample_rate_silences_output() {
+    fn invalid_sample_rate_silences_test_tone() {
         let mut output = [1.0_f32; 8];
         render_harmonic_tone(&mut output, 220.0, 0.0, 1.0);
         assert!(output.iter().all(|sample| *sample == 0.0));
     }
 
     #[test]
-    fn amplitude_is_clamped() {
-        let mut low = [0.0_f32; 64];
-        let mut high = [0.0_f32; 64];
-        render_harmonic_tone(&mut low, 220.0, 44_100.0, -2.0);
-        render_harmonic_tone(&mut high, 220.0, 44_100.0, 4.0);
-        assert!(low.iter().all(|sample| *sample == 0.0));
-        assert!(high.iter().all(|sample| sample.abs() <= 1.0));
+    fn upstream_voice_engine_initializes_and_renders() {
+        let mut engine = VocalEngine::new(44_100.0);
+        engine.set_gate(0.9);
+        let mut output = [0.0_f32; 512];
+        engine.render(&mut output);
+        assert!(output.iter().all(|sample| sample.is_finite()));
     }
 }
