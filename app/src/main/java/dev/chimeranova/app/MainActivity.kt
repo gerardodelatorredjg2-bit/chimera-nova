@@ -49,7 +49,7 @@ class MainActivity : Activity() {
         }
 
         setContentView(webView)
-        webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+        webView.loadUrl("https://appassets.androidplatform.net/index.html")
     }
 
     override fun onPause() {
