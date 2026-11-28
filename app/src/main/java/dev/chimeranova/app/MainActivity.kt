@@ -1,17 +1,16 @@
 package dev.chimeranova.app
 
+import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.activity.ComponentActivity
 
-class MainActivity : ComponentActivity() {
+class MainActivity : Activity() {
     private val background = Color.rgb(16, 16, 24)
     private val panel = Color.rgb(29, 29, 43)
     private val accent = Color.rgb(124, 92, 252)
