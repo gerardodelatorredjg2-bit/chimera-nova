@@ -1,6 +1,10 @@
 FROM rust:1.88-bookworm AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 https://github.com/jamesondh/chimera-vocal-synth.git /opt/chimera
+RUN git init /opt/chimera \
+    && cd /opt/chimera \
+    && git remote add origin https://github.com/jamesondh/chimera-vocal-synth.git \
+    && git fetch --depth 1 origin 720b2412a8bd7bef329e9a6408f6fde0c2cab8b7 \
+    && git checkout --detach FETCH_HEAD
 WORKDIR /opt/chimera
 RUN cargo build --release -p chimera-cli && cp target/release/chimera /usr/local/bin/chimera && rm -rf target
 
