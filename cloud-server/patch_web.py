@@ -855,4 +855,235 @@ p.write_text(s, encoding="utf-8")
 
 print("Hybrid cloud patch applied: remote piano, remote lyric/config rendering, and 17 synchronized mouth articulators.")
 
+
+# Ensure lyric typing is just text input; the server performs phoneme conversion and singing.
+p, s = read("ui/components/SingPanel.tsx")
+s = replace_function(s, 'function SingActions() {', '/** Sing mode\'s right column:',
+r'''function SingActions() {
+  const lyrics = useSing((s) => s.lyrics);
+  const lang = useSing((s) => s.lang);
+  const tempo = useSing((s) => s.tempo);
+  const body = useStore((s) => s.body);
+  const [playing, setPlaying] = useState(false);
+  const press = async () => {
+    if (playing) {
+      stopCloud();
+      setPlaying(false);
+      return;
+    }
+    setPlaying(true);
+    try {
+      await playCloudMelody("/render/sing", {
+        lyrics,
+        lang,
+        voice: cloudVoice(body),
+        bpm: Math.max(60, Math.min(240, Math.round(110 * tempo))),
+      });
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        console.error("CHIMERA cloud singing:", error);
+      }
+    } finally {
+      setPlaying(false);
+    }
+  };
+  return (
+    <ActionBar label="Song" onSpace={() => void press()}>
+      <PrimaryButton label="Sing" playing={playing} onClick={() => void press()} />
+    </ActionBar>
+  );
+}
+''',
+"Remove local tune picker; cloud lyrics use server melody")
+s = replace_once(s,
+    'import { cloudVoice, playCloud, playCloudMelody, stopCloud } from "../cloudAudio.ts";',
+    'import { cloudVoice, playCloudMelody, stopCloud } from "../cloudAudio.ts";',
+    "Remove unused cloud audio import")
+s = replace_once(s,
+    'import { useSing, soundingSyllable, sungNow, TUNES } from "../singing.ts";',
+    'import { useSing, soundingSyllable, sungNow } from "../singing.ts";',
+    "Remove local tune catalog from Sing")
+s = replace_once(s,
+    'import { Menu } from "./Controls.tsx";\n',
+    '',
+    "Remove local tune menu")
+s = replace_once(s,
+    '<span className="dim">No words: the keys sing “ah”.</span>',
+    '<span className="dim">Lyrics are sent to the cloud for syllable and melody rendering.</span>',
+    "Clarify remote lyric processing")
+p.write_text(s, encoding="utf-8")
+
+# Replace the playback helper with request cancellation and synchronized articulation frames.
+write("ui/cloudAudio.ts", r'''const CLOUD_BASE = "https://geradololiconkpol-ia-telegranm.hf.space";
+
+type ArticulationTrack = {
+  rate: number;
+  body?: string;
+  keys: string[];
+  frames: number[][];
+};
+
+let activeAudio: HTMLAudioElement | null = null;
+let activeUrl: string | null = null;
+let activeController: AbortController | null = null;
+let animationFrame = 0;
+let generation = 0;
+
+function announce(active: boolean): void {
+  window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
+}
+
+function emitArticulation(artic: Record<string, number> | null, body?: string): void {
+  window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
+    detail: artic ? { artic, body } : { reset: true },
+  }));
+}
+
+export function cloudVoice(body: { female: number; child: number }): "male" | "female" | "child" {
+  if (body.child >= 0.5) return "child";
+  if (body.female >= 0.5) return "female";
+  return "male";
+}
+
+export function stopCloud(): void {
+  generation++;
+  activeController?.abort();
+  activeController = null;
+  if (animationFrame) cancelAnimationFrame(animationFrame);
+  animationFrame = 0;
+  const audio = activeAudio;
+  activeAudio = null;
+  if (audio) {
+    audio.pause();
+    audio.currentTime = 0;
+    audio.removeAttribute("src");
+    audio.load();
+  }
+  if (activeUrl) URL.revokeObjectURL(activeUrl);
+  activeUrl = null;
+  announce(false);
+  emitArticulation(null);
+}
+
+async function checkedBlob(response: Response): Promise<Blob> {
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 500);
+    throw new Error(detail || ("Cloud render failed: HTTP " + response.status));
+  }
+  const blob = await response.blob();
+  if (blob.size < 32 || (blob.type && !blob.type.includes("audio"))) {
+    throw new Error("The server did not return a valid audio file.");
+  }
+  return blob;
+}
+
+async function playBlob(blob: Blob, track: ArticulationTrack | undefined, token: number): Promise<void> {
+  if (token !== generation) return;
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  activeAudio = audio;
+  activeUrl = url;
+  audio.preload = "auto";
+  try {
+    const ended = new Promise<void>((resolve, reject) => {
+      audio.addEventListener("ended", () => resolve(), { once: true });
+      audio.addEventListener("pause", () => resolve(), { once: true });
+      audio.addEventListener("error", () => reject(new Error("Audio playback failed.")), { once: true });
+    });
+    await audio.play();
+    if (token !== generation) {
+      audio.pause();
+      return;
+    }
+    announce(true);
+    let lastFrame = -1;
+    const animate = () => {
+      if (activeAudio !== audio || token !== generation) return;
+      if (track && track.frames.length && track.keys.length) {
+        const index = Math.min(track.frames.length - 1, Math.floor(audio.currentTime * track.rate));
+        if (index >= 0 && index !== lastFrame) {
+          lastFrame = index;
+          const values = track.frames[index];
+          const artic: Record<string, number> = {};
+          track.keys.forEach((key, i) => {
+            if (typeof values?.[i] === "number") artic[key] = values[i];
+          });
+          emitArticulation(artic, track.body);
+        }
+      }
+      animationFrame = requestAnimationFrame(animate);
+    };
+    animate();
+    await ended;
+  } finally {
+    if (activeAudio === audio) activeAudio = null;
+    if (activeUrl === url) activeUrl = null;
+    if (animationFrame) cancelAnimationFrame(animationFrame);
+    animationFrame = 0;
+    URL.revokeObjectURL(url);
+    if (token === generation) {
+      activeController = null;
+      announce(false);
+      emitArticulation(null);
+    }
+  }
+}
+
+export async function playCloud(path: string, payload: Record<string, unknown>): Promise<void> {
+  stopCloud();
+  const token = generation;
+  const controller = new AbortController();
+  activeController = controller;
+  const response = await fetch(CLOUD_BASE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+    credentials: "omit",
+    signal: controller.signal,
+  });
+  if (token !== generation) return;
+  await playBlob(await checkedBlob(response), undefined, token);
+}
+
+export async function playCloudMelody(path: string, payload: Record<string, unknown>): Promise<void> {
+  stopCloud();
+  const token = generation;
+  const controller = new AbortController();
+  activeController = controller;
+  const response = await fetch(CLOUD_BASE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+    credentials: "omit",
+    signal: controller.signal,
+  });
+  if (token !== generation) return;
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 700);
+    throw new Error(detail || ("Cloud melody render failed: HTTP " + response.status));
+  }
+  const result = await response.json() as { audio_url: string; articulation_url: string };
+  if (token !== generation) return;
+  if (!result.audio_url || !result.articulation_url) {
+    throw new Error("The cloud server did not return audio and articulation tracks.");
+  }
+  const [audioResponse, articulationResponse] = await Promise.all([
+    fetch(CLOUD_BASE + result.audio_url, { cache: "no-store", credentials: "omit", signal: controller.signal }),
+    fetch(CLOUD_BASE + result.articulation_url, { cache: "no-store", credentials: "omit", signal: controller.signal }),
+  ]);
+  if (token !== generation) return;
+  if (!articulationResponse.ok) throw new Error("Could not download the synchronized mouth movement.");
+  const [blob, track] = await Promise.all([
+    checkedBlob(audioResponse),
+    articulationResponse.json() as Promise<ArticulationTrack>,
+  ]);
+  if (token !== generation) return;
+  await playBlob(blob, track, token);
+}
+''')
+
+print("Cloud playback now cancels pending requests on key release and streams note/melody mouth tracks.")
+
 print("Hybrid UI patch applied: original anatomy untouched; Play, Speak, Sing, Beatbox and Bestiary request server audio; local AudioContext startup disabled.")
