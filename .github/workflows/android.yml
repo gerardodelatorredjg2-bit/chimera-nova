@@ -166,7 +166,13 @@ jobs:
               }
               return;
             }
-            await this.build(FULL_RATE);
+            const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+            const lowMemory = deviceMemory <= 2;
+            await this.build(lowMemory ? LIGHT_RATE : FULL_RATE);
+            if (lowMemory) {
+              this.light = true;
+              for (const l of this.statusListeners) l();
+            }
           }"""
           a, count = re.subn(pattern, lambda _: new, a, count=1)
           if count != 1: raise SystemExit("AudioEngine.start anchor not found")
@@ -192,32 +198,83 @@ jobs:
           print("Mobile touch and AudioContext recovery/diagnostics patched.")
           PY
 
-      - name: Optimize 2D animation for low-memory Android phones
+      - name: Optimize rendering for 2 GB and low-end Android devices
         working-directory: upstream/chimera-vocal-synth
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          # Render the animated canvases at a phone-friendly 30 FPS and reduced pixel density.
+
+          # Canvas diagnostics: one-times pixel density and cheaper glow on <=2 GB phones.
           p = Path("src/ui/usePhosphor.ts")
           s = p.read_text()
-          s = s.replace("dpr = Math.min(2, window.devicePixelRatio || 1);", "dpr = Math.min(1.25, window.devicePixelRatio || 1);")
-          s = s.replace("const glow = new Glow(sigma, alpha);", "const glow = new Glow(sigma, alpha, 6);")
-          old = "    const loop = (now: number) => {\n      const dt = Math.min(0.05, (now - last) / 1000);"
-          new = "    const loop = (now: number) => {\n      if (now - last < 33) { raf = requestAnimationFrame(loop); return; }\n      const dt = Math.min(0.05, (now - last) / 1000);"
-          if old not in s: raise SystemExit("usePhosphor animation-loop anchor not found")
+          old = """    const canvas = ref.current!;
+              const ctx = canvas.getContext("2d")!;"""
+          new = """    const canvas = ref.current!;
+              const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+              const lowMemory = deviceMemory <= 2;
+              const maxDpr = lowMemory ? 1 : 1.25;
+              const glowDown = lowMemory ? 8 : 6;
+              const ctx = canvas.getContext("2d")!;"""
+          if old not in s: raise SystemExit("usePhosphor canvas init anchor not found")
+          s = s.replace(old, new, 1)
+          old = "const glow = new Glow(sigma, alpha);"
+          if old not in s: raise SystemExit("usePhosphor glow anchor not found")
+          s = s.replace(old, "const glow = new Glow(sigma, alpha, glowDown);", 1)
+          s = s.replace("Math.min(2, window.devicePixelRatio || 1)", "Math.min(maxDpr, window.devicePixelRatio || 1)")
+          old = """    const loop = (now: number) => {
+              const dt = Math.min(0.05, (now - last) / 1000);"""
+          new = """    const loop = (now: number) => {
+              if (now - last < 33) { raf = requestAnimationFrame(loop); return; }
+              const dt = Math.min(0.05, (now - last) / 1000);"""
+          if old not in s: raise SystemExit("usePhosphor animation loop anchor not found")
           s = s.replace(old, new, 1)
           p.write_text(s)
 
+          # Reduce the decorative particle count without removing the anatomy or its controls.
+          p = Path("src/ui/render/anatomy.ts")
+          a = p.read_text()
+          old = """  constructor() {
+              for (let i = 0; i < 170; i++) this.particles.push("""
+          new = """  constructor(particleCount = 170) {
+              for (let i = 0; i < particleCount; i++) this.particles.push("""
+          if old not in a: raise SystemExit("AnatomyRenderer particle count anchor not found")
+          a = a.replace(old, new, 1)
+          p.write_text(a)
+
           p = Path("src/ui/components/AnatomyView.tsx")
           s = p.read_text()
-          s = s.replace("dpr = Math.min(2, window.devicePixelRatio || 1);", "dpr = Math.min(1.25, window.devicePixelRatio || 1);")
-          s = s.replace("const glow = new Glow();", "const glow = new Glow(2, 0.75, 6);")
-          old = "    const loop = (now: number) => {\n      const dt = Math.min(0.05, (now - last) / 1000);"
-          new = "    const loop = (now: number) => {\n      if (now - last < 33) { raf = requestAnimationFrame(loop); return; }\n      const dt = Math.min(0.05, (now - last) / 1000);"
-          if old not in s: raise SystemExit("AnatomyView animation-loop anchor not found")
+          old = """    const canvas = canvasRef.current!;
+              const ctx = canvas.getContext("2d")!;
+              const wrap = wrapRef.current!;
+              const r = new AnatomyRenderer();
+              const glow = new Glow();"""
+          new = """    const canvas = canvasRef.current!;
+              const ctx = canvas.getContext("2d")!;
+              const wrap = wrapRef.current!;
+              const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+              const lowMemory = deviceMemory <= 2;
+              const maxDpr = lowMemory ? 1 : 1.25;
+              const r = new AnatomyRenderer(lowMemory ? 72 : 170);
+              const glow = new Glow(2, lowMemory ? 0.68 : 0.75, lowMemory ? 8 : 6);"""
+          if old not in s: raise SystemExit("AnatomyView renderer init anchor not found")
+          s = s.replace(old, new, 1)
+          s = s.replace("Math.min(2, window.devicePixelRatio || 1)", "Math.min(maxDpr, window.devicePixelRatio || 1)")
+          old = """    const loop = (now: number) => {
+              const dt = Math.min(0.05, (now - last) / 1000);"""
+          new = """    const loop = (now: number) => {
+              if (now - last < 33) { raf = requestAnimationFrame(loop); return; }
+              const dt = Math.min(0.05, (now - last) / 1000);"""
+          if old not in s: raise SystemExit("AnatomyView animation loop anchor not found")
           s = s.replace(old, new, 1)
           p.write_text(s)
-          print("Canvas rendering limited to 30 FPS, reduced DPR and cheaper glow.")
+
+          # Do not ship source maps in the offline APK.
+          p = Path("vite.config.ts")
+          v = p.read_text()
+          old = 'build: { target: "es2022", sourcemap: true },'
+          if old not in v: raise SystemExit("Vite build configuration anchor not found")
+          p.write_text(v.replace(old, 'build: { target: "es2022", sourcemap: false },', 1))
+          print("Adaptive low-memory profile installed: <=2 GB uses 1x canvas, lower glow/particle cost, 30 FPS, and 32 kHz audio.")
           PY
 
       - name: Build original CHIMERA app and offline WASM engine
