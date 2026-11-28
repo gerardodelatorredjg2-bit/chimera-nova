@@ -2,31 +2,33 @@
 
 **Android vocal synthesizer and song creator — 0.1.0 Alpha**
 
-Chimera Nova is a mobile-first project for experimenting with synthetic voices, singing, MIDI songs and real-time audio. The initial repository foundation contains an Android application shell, a small Rust DSP core, and CI workflows for ARMv7 and ARM64.
+Chimera Nova is an Android-focused project for synthetic voices, singing, MIDI songs and real-time audio. The repository now contains an Android application shell, the original CHIMERA physical-model voice-engine library (runtime crate only), a Rust C-ABI layer, and CI workflows targeting ARMv7 and ARM64.
 
-## Project status
+## Current status
 
-This is the first development scaffold, not a finished voice synthesizer and not a released APK.
+This is an early development build, not a finished singing application and not yet a released APK.
 
-- [x] Android application structure (Kotlin, minimum Android 11 / API 30)
-- [x] Initial pitch and volume controls with a short harmonic test tone
-- [x] Rust core crate with a C-compatible rendering entry point
-- [x] Android CI build configured for `armeabi-v7a` and `arm64-v8a`
-- [ ] Connect the Rust audio core to Kotlin through JNI
-- [ ] Port and integrate the upstream CHIMERA vocal engine
-- [ ] Spanish phoneme and pronunciation pipeline
+- [x] Android application shell (Kotlin, minimum Android 11 / API 30)
+- [x] Pitch and volume controls plus a short harmonic test tone
+- [x] Vendor the upstream CHIMERA Rust voice-engine runtime and phonetics tables
+- [x] Preserve the upstream MIT license and source attribution
+- [x] Rust C ABI for creating, controlling, rendering and destroying a CHIMERA voice engine
+- [x] CI workflows for Rust checks and ARMv7 / ARM64 Android builds
+- [ ] JNI bridge from Kotlin to the native C ABI
+- [ ] Route Android playback through the physical voice engine
+- [ ] Spanish text-to-phoneme and pronunciation pipeline
 - [ ] MIDI import, piano roll and lyrics editor
-- [ ] Singing engine: note timing, pitch curves, vibrato and voice parameters
-- [ ] Song library, export and audio recording
+- [ ] Song library, recording and audio export
 
-The current Android button plays a short harmonic **test tone**. It does not yet speak words or sing lyrics.
+**Important:** the current Android play button still uses a short harmonic test tone. The imported physical voice engine is compiled as a native library, but Kotlin does not call it until the JNI bridge is completed.
 
 ## Modules
 
 | Path | Purpose |
 | --- | --- |
-| `app/` | Android application and UI |
-| `core/` | Rust audio/DSP core |
+| `app/` | Android app and initial UI |
+| `core/` | Rust C ABI and native engine integration layer |
+| `third_party/chimera-vocal-synth/` | License-preserved upstream CHIMERA runtime crate |
 | `docs/` | Architecture and development roadmap |
 | `.github/workflows/` | Automated Rust checks and Android builds |
 
@@ -34,9 +36,9 @@ The current Android button plays a short harmonic **test tone**. It does not yet
 
 Requirements: JDK 17, Android SDK 35, Android NDK 27.2.12479018, Gradle 8.9, and Rust stable with the Android targets.
 
-The CI workflow installs the Android SDK/NDK and Rust targets, builds the Rust shared library for both Android ABIs, then runs the Android Gradle build.
+CI installs the Android SDK/NDK and Rust targets, builds the native Rust library for `armeabi-v7a` and `arm64-v8a`, then runs the Android Gradle build. A successful workflow uploads `app-debug.apk` as the artifact `chimera-nova-debug-apk`.
 
-For a local Android build, open this project in Android Studio with the Android SDK installed. Build the Rust library first:
+For a local build, open the project in Android Studio or use Gradle 8.9 from the command line. Build the native libraries first:
 
 ```bash
 cargo install cargo-ndk
@@ -47,10 +49,12 @@ gradle assembleDebug
 
 The debug APK is produced at `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Upstream project
+## Upstream engine
 
-The original project being used as a technical reference is [jamesondh/chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth). Its engine has **not yet been copied or ported into this repository**. That work must preserve the upstream license and notices and will be handled as a separate integration milestone.
+The runtime Rust crate is vendored from [jamesondh/chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth), source revision `720b2412a8bd7bef329e9a6408f6fde0c2cab8b7`. Its source and MIT notice are preserved under `third_party/chimera-vocal-synth/`.
+
+The import includes the voice engine and embedded phonetics data. It does not include the upstream CLI, desktop plugin, browser UI, WASM wrapper, examples or upstream test suite. See [the upstream notice](third_party/chimera-vocal-synth/UPSTREAM.md).
 
 ## License
 
-This repository is licensed under the MIT License. Third-party code added later may have its own license and notices.
+The Chimera Nova code is MIT-licensed. The vendored upstream engine remains covered by its original MIT notice and copyright.
