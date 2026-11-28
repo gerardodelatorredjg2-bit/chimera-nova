@@ -1,62 +1,44 @@
 # Chimera Nova
 
-**Android vocal synthesizer and song creator — 0.1.0 Alpha**
+**CHIMERA for Android — offline 2D edition**
 
-Chimera Nova is an Android-focused project for synthetic voices, singing, MIDI songs and real-time audio. The repository now contains an Android application shell, the original CHIMERA physical-model voice-engine library (runtime crate only), a Rust C-ABI layer, and CI workflows targeting ARMv7 and ARM64.
+Chimera Nova packages the original [CHIMERA vocal synthesizer](https://github.com/jamesondh/chimera-vocal-synth) inside an Android application. The Android build downloads a pinned upstream revision, builds its complete React interface and Rust/WebAssembly voice engine, and bundles the generated site and all runtime data into the APK.
 
-## Current status
+## Included in the Android app
 
-This is an early development build, not a finished singing application and not yet a released APK.
+- **Play:** interactive 2D vocal-tract view, articulators, pitch, voice and audio controls.
+- **Speak:** the original speech interface and phonetic controls.
+- **Sing:** lyrics, note/pitch editing and the original tune library.
+- **Beatbox:** pads and step-sequencer controls.
+- **Bestiary:** the original modeled creature voices.
+- **Offline engine:** Rust compiled to WebAssembly, AudioWorklet audio processing, phonetics tables, dictionaries, fonts and other static data are packaged locally.
 
-- [x] Android application shell (Kotlin, minimum Android 11 / API 30)
-- [x] Pitch and volume controls plus a short harmonic test tone
-- [x] Vendor the upstream CHIMERA Rust voice-engine runtime and phonetics tables
-- [x] Preserve the upstream MIT license and source attribution
-- [x] Rust C ABI for creating, controlling, rendering and destroying a CHIMERA voice engine
-- [x] CI workflows for Rust checks and ARMv7 / ARM64 Android builds
-- [ ] JNI bridge from Kotlin to the native C ABI
-- [ ] Route Android playback through the physical voice engine
-- [ ] Spanish text-to-phoneme and pronunciation pipeline
-- [ ] MIDI import, piano roll and lyrics editor
-- [ ] Song library, recording and audio export
-
-**Important:** the current Android play button still uses a short harmonic test tone. The imported physical voice engine is compiled as a native library, but Kotlin does not call it until the JNI bridge is completed.
-
-## Modules
-
-| Path | Purpose |
-| --- | --- |
-| `app/` | Android app and initial UI |
-| `core/` | Rust C ABI and native engine integration layer |
-| `third_party/chimera-vocal-synth/` | License-preserved upstream CHIMERA runtime crate |
-| `docs/` | Architecture and development roadmap |
-| `.github/workflows/` | Automated Rust checks and Android builds |
+The Android edition uses the original **2D canvas anatomy view**. The 3D head and 3D duet route are removed from the Android build. The main app is served by Android WebViewAssetLoader from a local HTTPS origin so WebAssembly and AudioWorklet can run without a hosted website. The manifest does not request the Android Internet permission.
 
 ## Build
 
-Requirements: JDK 17, Android SDK 35, Android NDK 27.2.12479018, Gradle 8.9, and Rust stable with the Android targets.
+The GitHub Actions workflow downloads the upstream source at the pinned revision below, then runs its normal Bun/Vite/WASM build and copies the complete dist output into app/src/main/assets/ before Gradle builds the APK.
 
-CI installs the Android SDK/NDK and Rust targets, builds the native Rust library for `armeabi-v7a` and `arm64-v8a`, then runs the Android Gradle build. A successful workflow uploads `app-debug.apk` as the artifact `chimera-nova-debug-apk`.
+Upstream revision: 720b2412a8bd7bef329e9a6408f6fde0c2cab8b7
 
-For a local build, open the project in Android Studio or use Gradle 8.9 from the command line. Build the native libraries first:
+The resulting debug APK is uploaded as the workflow artifact **chimera-nova-offline-2d-apk**. It is a single WebAssembly-based APK for Android 11 / API 30 and newer; it does not need separate ARMv7 and ARM64 native engine binaries.
 
-```bash
-cargo install cargo-ndk
-rustup target add armv7-linux-androideabi aarch64-linux-android
-cd core
-cargo ndk -t armeabi-v7a -t arm64-v8a -o ../app/src/main/jniLibs --platform 30 build --release
-cd ..
-gradle assembleDebug
-```
+## Notes
 
-The debug APK is produced at `app/build/outputs/apk/debug/app-debug.apk`.
+- This is an Android packaging of the upstream CHIMERA app, not a rewrite of its synthesis engine.
+- The available voice modes and languages follow the pinned upstream project. This build does not add Spanish phoneme support or a separate DAW/song sequencer beyond the features in the upstream application.
+- Audio synthesis runs locally. Android System WebView must be installed and reasonably up to date.
+- The MIT license and upstream attribution are retained. Upstream source: [jamesondh/chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth).
 
-## Upstream engine
+## Repository modules
 
-The runtime Rust crate is vendored from [jamesondh/chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth), source revision `720b2412a8bd7bef329e9a6408f6fde0c2cab8b7`. Its source and MIT notice are preserved under `third_party/chimera-vocal-synth/`.
-
-The import includes the voice engine and embedded phonetics data. It does not include the upstream CLI, desktop plugin, browser UI, WASM wrapper, examples or upstream test suite. See [the upstream notice](third_party/chimera-vocal-synth/UPSTREAM.md).
+| Path | Purpose |
+| --- | --- |
+| app/ | Android WebView shell and bundled offline web application |
+| core/ | Native Rust C-ABI integration layer retained for future JNI integration |
+| third_party/chimera-vocal-synth/ | Vendored upstream Rust voice-engine runtime |
+| .github/workflows/ | Automated upstream web/WASM packaging and Android APK build |
 
 ## License
 
-The Chimera Nova code is MIT-licensed. The vendored upstream engine remains covered by its original MIT notice and copyright.
+Chimera Nova is MIT-licensed. The original CHIMERA source and its dependencies retain their respective licenses and notices.
