@@ -213,6 +213,19 @@ jobs:
       - name: Build universal offline APK
         run: gradle --no-daemon testDebugUnitTest assembleDebug
 
+      - name: Enable KVM for Android emulator
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo chmod 666 /dev/kvm
+            test -r /dev/kvm && test -w /dev/kvm
+            ls -l /dev/kvm
+          else
+            echo "No /dev/kvm device is available; Android emulator will fall back to TCG."
+          fi
+
       - name: Smoke test on Android emulator with 3 GB RAM
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -222,7 +235,7 @@ jobs:
           target: google_apis
           arch: x86_64
           emulator-options: -no-window -no-boot-anim -memory 3072 -wipe-data
-          disable-linux-hw-accel: true
+          disable-linux-hw-accel: false
           script: |
             set -e
             APK=app/build/outputs/apk/debug/app-debug.apk
