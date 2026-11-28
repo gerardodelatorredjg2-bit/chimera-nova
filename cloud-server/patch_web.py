@@ -411,15 +411,29 @@ r'''function PlayActions() {
 "Play remote voice")
 p.write_text(s, encoding="utf-8")
 
-# The UI needs its state, but it must never construct an AudioContext or start its local WASM voice.
+# Keep the original start() behavior for retry/error-state tests and any non-cloud clients.
+# The Android app uses startUi() only for enabling anatomical face dragging; it never starts AudioContext.
 p, s = read("ui/store.ts")
-s = replace_function(s, '  start: () => {', '  setBody: (b) =>',
-r'''  start: async () => {
+s = replace_once(s,
+    '  start: () => Promise<void>;',
+    '  startUi: () => void;\n  start: () => Promise<void>;',
+    "Add UI-only start state to store type")
+s = replace_once(s,
+    '  start: () => {',
+    '''  startUi: () => {
     if (get().started) return;
     set({ started: true, starting: false, startError: null });
   },
-''',
-"Disable local synthesis startup")
+  start: () => {''',
+    "Add UI-only start implementation")
+p.write_text(s, encoding="utf-8")
+
+# In the Android cloud app, face dragging must not start the local real-time voice engine.
+p, s = read("ui/components/AnatomyView.tsx")
+s = replace_once(s,
+    '    if (!st.started) void (st.mode === "play" && !st.hold ? st.toggleBreath() : st.start());',
+    '    if (!st.started) st.startUi();',
+    "Use UI-only start for anatomy dragging")
 p.write_text(s, encoding="utf-8")
 
 # Animate mouth opening while a downloaded cloud clip is playing; do not change face geometry/rendering.
