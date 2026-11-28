@@ -464,19 +464,17 @@ s = replace_once(s,
 p.write_text(s, encoding="utf-8")
 
 
-# Cloud-only keyboard path and a global safety barrier: start() never creates an AudioContext.
+# Cloud-only keyboard path is enabled only for the Android release build. Tests retain upstream semantics.
 p, s = read("ui/store.ts")
 s = replace_once(s,
     'import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";',
-    'import { cloudVoice, playCloudMelody, stopCloud } from "./cloudAudio.ts";\nimport { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";',
+    'import { cloudVoice, playCloudMelody, stopCloud } from "./cloudAudio.ts";\\nimport { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";\\n\\nconst CLOUD_SYNTH = (import.meta as ImportMeta & { env?: { VITE_CLOUD_SYNTH?: string } }).env?.VITE_CLOUD_SYNTH === "true";',
     "Store cloud keyboard import")
-s = replace_function(s, '  start: () => {', '  setBody: (b) => {',
-r'''  start: () => {
-    get().startUi();
-    return Promise.resolve();
-  },
-''',
-"Disable local AudioContext startup")
+s = replace_once(s,
+    '  start: () => {\\n    if (get().started)',
+    '  start: () => {\\n    if (CLOUD_SYNTH) { get().startUi(); return Promise.resolve(); }\\n    if (get().started)',
+    "Cloud builds use UI-only startup")
+
 s = replace_function(s, '  noteOn: (midi, velocity = 96) => {', '  noteOff: (midi) => {',
 r'''  noteOn: (midi, velocity = 96) => {
     const held = get().heldNotes.filter((n) => n !== midi).concat(midi);
@@ -486,26 +484,75 @@ r'''  noteOn: (midi, velocity = 96) => {
       engine.pluginNote(midi, true, velocity);
       return;
     }
-    void playCloudMelody("/render/note", {
-      midi,
-      velocity,
-      voice: cloudVoice(get().body),
-    }).catch((error) => console.error("CHIMERA cloud keyboard:", error));
+    if (CLOUD_SYNTH) {
+      void playCloudMelody("/render/note", {
+        midi,
+        velocity,
+        voice: cloudVoice(get().body),
+      }).catch((error) => console.error("CHIMERA cloud keyboard:", error));
+      return;
+    }
+    const s = get();
+    const press = ++pressSerial;
+    pressOf.set(midi, press);
+    if (!s.started && (s.mode === "sing" || (s.mode === "bestiary" && s.keyCall))) {
+      const sess = session;
+      void s.start().then(() => {
+        const t = get();
+        if (t.started && session === sess && pressOf.get(midi) === press) t.noteOn(midi, velocity);
+      });
+      return;
+    }
+    if (s.mode === "sing") singNoteOn(midi, velocity, s.body);
+    else if (s.mode === "bestiary") {
+      const pp = creatureById(s.creature)?.params.find((p) => p.role === "pitch");
+      const f = pp ? creatureKeyHz(midi, pp) : undefined;
+      if (s.keyCall) s.playCall(s.keyCall, f);
+      else if (pp && f) s.setCParam(pp.key, f);
+    } else if (s.mode === "beatbox") {
+      set({ bassNote: midi });
+      if (held.length === 1) s.setArtic({ lipAp: -0.25, velum: 0.9 });
+      s.setSource({ f0: midiToHz(midi) });
+    } else s.setSource({ f0: midiToHz(midi) });
+    updateGate(get());
   },
 ''',
-"Route all Android piano and MIDI notes to cloud")
+"Route cloud release key presses remotely; preserve upstream test and fallback semantics")
 s = replace_function(s, '  noteOff: (midi) => {', '  setView: (v) =>',
 r'''  noteOff: (midi) => {
+    pressOf.delete(midi);
     const held = get().heldNotes.filter((n) => n !== midi);
     set({ heldNotes: held });
     if (inPlugin) {
       engine.pluginNote(midi, false);
       return;
     }
-    stopCloud();
+    if (CLOUD_SYNTH) {
+      stopCloud();
+      return;
+    }
+    const s = get();
+    if (s.mode === "sing") {
+      singNoteOff(midi, s.body);
+      return;
+    }
+    if (s.mode === "beatbox" && !held.length) s.setArtic({ lipAp: beatReady(s.body).lipAp, velum: NEUTRAL.velum });
+    if (held.length) {
+      const last = held[held.length - 1];
+      if (s.mode !== "bestiary") s.setSource({ f0: midiToHz(last) });
+      else if (!s.keyCall) {
+        const pp = creatureById(s.creature)?.params.find((p) => p.role === "pitch");
+        if (pp) s.setCParam(pp.key, creatureKeyHz(last, pp));
+      }
+    }
+    updateGate(get());
   },
 ''',
-"Stop cloud keyboard notes without local engine")
+"Preserve upstream note release semantics and gate cloud note release")
+s = replace_once(s,
+    '    void get().start();\\n    connectMidi({\\n      noteOn: (n, v) => {\\n        void get().start();',
+    '    if (!CLOUD_SYNTH) void get().start();\\n    connectMidi({\\n      noteOn: (n, v) => {\\n        if (!CLOUD_SYNTH) void get().start();',
+    "MIDI must not initialize local audio in cloud builds")
 p.write_text(s, encoding="utf-8")
 
 p, s = read("ui/components/Keys.tsx")
@@ -515,23 +562,7 @@ s = replace_once(s, '  }, [noteOn, noteOff, start]);', '  }, [noteOn, noteOff]);
 s = replace_once(s, '    void start();\n    noteOn(m);', '    noteOn(m);', "Remove piano-touch local start")
 p.write_text(s, encoding="utf-8")
 
-# Do not run WASM phoneme/dictionary processing while the user types or changes lyric language.
-p, s = read("ui/singing.ts")
-s = replace_once(s,
-    '  syllables: lyricsToSyllables(atLoad.lyrics, atLoad.lang),',
-    '  syllables: [],',
-    "Remove local syllable conversion at startup")
-s = replace_once(s,
-    '    set({ lyrics: text, syllables: lyricsToSyllables(text, get().lang), cursor: 0 });\n    if (hasHan(text) && !zh.loaded) ensureDictionary();',
-    '    set({ lyrics: text, syllables: [], cursor: 0 });',
-    "Remove local lyrics conversion on input")
-s = replace_once(s,
-    '    set({ lang, lyrics, syllables: lyricsToSyllables(lyrics, lang), cursor: 0 });',
-    '    set({ lang, lyrics, syllables: [], cursor: 0 });',
-    "Remove local lyrics conversion on language change")
-p.write_text(s, encoding="utf-8")
-
-# Replace the simple audio helper with OGG + exact server-generated articulator-track playback.
+# Keep lightweight lyric-to-syllable mapping; no local voice synthesis is invoked.\n\n# Replace the simple audio helper with OGG + exact server-generated articulator-track playback.
 write("ui/cloudAudio.ts", r'''const CLOUD_BASE = "https://geradololiconkpol-ia-telegranm.hf.space";
 
 type ArticulationTrack = {
@@ -930,13 +961,17 @@ let animationFrame = 0;
 let generation = 0;
 
 function announce(active: boolean): void {
-  window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
+  }
 }
 
 function emitArticulation(artic: Record<string, number> | null, body?: string): void {
-  window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
-    detail: artic ? { artic, body } : { reset: true },
-  }));
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
+      detail: artic ? { artic, body } : { reset: true },
+    }));
+  }
 }
 
 export function cloudVoice(body: { female: number; child: number }): "male" | "female" | "child" {
