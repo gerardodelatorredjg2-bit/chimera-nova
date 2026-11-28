@@ -1,4 +1,5 @@
 name: CHIMERA Nova Cloud APK
+run-name: CHIMERA Nova Cloud APK release build
 on:
   push:
     branches: [main]
