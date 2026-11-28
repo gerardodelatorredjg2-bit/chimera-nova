@@ -31,7 +31,7 @@ let activeAudio: HTMLAudioElement | null = null;
 let activeUrl: string | null = null;
 
 function announce(active: boolean): void {
-  window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
 }
 
 export function cloudVoice(body: { female: number; child: number }): "male" | "female" | "child" {
@@ -577,11 +577,11 @@ let activeUrl: string | null = null;
 let animationFrame = 0;
 
 function announce(active: boolean): void {
-  window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
 }
 
 function emitArticulation(artic: Record<string, number> | null, body?: string): void {
-  window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
     detail: artic ? { artic, body } : { reset: true },
   }));
 }
@@ -962,13 +962,13 @@ let generation = 0;
 
 function announce(active: boolean): void {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("chimera-cloud-playback", { detail: { active } }));
   }
 }
 
 function emitArticulation(artic: Record<string, number> | null, body?: string): void {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("chimera-cloud-articulation", {
       detail: artic ? { artic, body } : { reset: true },
     }));
   }
