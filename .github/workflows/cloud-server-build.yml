@@ -18,8 +18,6 @@ jobs:
           python-version: '3.12'
       - name: Check server Python syntax
         run: python -m py_compile cloud-server/app.py
-      - name: Build server image
-        run: docker build -t chimera-cloud-test cloud-server
       - name: Package Hugging Face Space files
         run: |
           mkdir -p hf-space
@@ -32,3 +30,5 @@ jobs:
           path: chimera-nova-hf-space.zip
           if-no-files-found: error
           retention-days: 14
+      - name: Build server image
+        run: docker build -t chimera-cloud-test cloud-server
