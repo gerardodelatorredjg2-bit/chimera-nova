@@ -1,4 +1,4 @@
-FROM rust:1.83-bookworm AS engine-build
+FROM rust:1.85-bookworm AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 https://github.com/jamesondh/chimera-vocal-synth.git /opt/chimera
 WORKDIR /opt/chimera
@@ -14,4 +14,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py .
 ENV CHIMERA_ROOT=/opt/chimera CHIMERA_BIN=/usr/local/bin/chimera PORT=7860 RENDER_TIMEOUT=120 MAX_CHARS=300
 EXPOSE 7860
-CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port \${PORT:-7860}"]
+CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-7860}"]
