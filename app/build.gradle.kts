@@ -11,11 +11,9 @@ android {
         applicationId = "dev.chimeranova.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.0-offline"
+        versionCode = 4
+        versionName = "1.2.0-cloud"
 
-        // The voice engine is WebAssembly, so this single APK runs on ARMv7 and ARM64
-        // wherever Android System WebView is available.
         ndk {
             abiFilters += setOf("armeabi-v7a", "arm64-v8a")
         }
