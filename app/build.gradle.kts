@@ -11,8 +11,8 @@ android {
         applicationId = "dev.chimeranova.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.0-cloud"
+        versionCode = 5
+        versionName = "1.3.0-cloud-hybrid"
 
         ndk {
             abiFilters += setOf("armeabi-v7a", "arm64-v8a")
