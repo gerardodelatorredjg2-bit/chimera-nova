@@ -23,7 +23,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.rgb(5, 9, 18)
 
         val assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
         webView = WebView(this).apply {
