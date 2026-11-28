@@ -278,8 +278,21 @@ async def render_melody_payload(req: MelodyConfigRequest) -> dict[str, Any]:
     if not lyrics:
         raise HTTPException(422, "Lyrics cannot be blank")
     notes = normalize_melody_notes(req.notes)
-    if sum(1 for midi, _ in notes if midi > 0) > 350:
+    sounding_count = sum(1 for midi, _ in notes if midi > 0)
+    if sounding_count > 350:
         raise HTTPException(413, "A melody can contain at most 350 sounding notes")
+    # Validate lyric-to-note alignment before invoking the full synthesis render.
+    syllable_text = await asyncio.to_thread(
+        run_cli, ["syllables", lyrics, req.lang], CHIMERA_ROOT
+    )
+    try:
+        syllables = json.loads(syllable_text)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(502, "CHIMERA returned invalid syllable data") from exc
+    if not isinstance(syllables, list) or len(syllables) != sounding_count:
+        actual = len(syllables) if isinstance(syllables, list) else 0
+        message = "This config has " + str(sounding_count) + " sounding notes but the lyrics produce " + str(actual) + " syllables. Match one sounding note to each syllable; rests use MIDI 0."
+        raise HTTPException(422, message)
 
     async with RENDER_GATE:
         with tempfile.TemporaryDirectory(prefix="chimera-melody-") as tmp:
