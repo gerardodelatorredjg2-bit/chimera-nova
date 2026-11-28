@@ -67,7 +67,9 @@ class MainActivity : Activity() {
             }
         }
 
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        WebView.setWebContentsDebuggingEnabled(
+            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        )
         setContentView(webView)
         webView.loadUrl("https://appassets.androidplatform.net/index.html")
     }
