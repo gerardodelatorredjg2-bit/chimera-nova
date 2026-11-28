@@ -1,0 +1,15 @@
+[package]
+name = "chimera-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Initial real-time DSP core for Chimera Nova"
+
+[lib]
+name = "chimera_core"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
