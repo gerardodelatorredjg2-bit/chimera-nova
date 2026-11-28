@@ -6,9 +6,9 @@
 
 use chimera_engine::engine::Engine as VocalEngine;
 use chimera_engine::voice::human_voice::SourcePatch;
+use std::f32::consts::TAU;
 use std::ffi::c_void;
 use std::slice;
-use std::f32::consts::TAU;
 
 /// Stable native ABI version for compatibility checks.
 #[no_mangle]
@@ -86,10 +86,7 @@ pub unsafe extern "C" fn chimera_voice_engine_set_pitch(
 /// # Safety
 /// handle must be a live engine handle and must not be used concurrently.
 #[no_mangle]
-pub unsafe extern "C" fn chimera_voice_engine_set_gate(
-    handle: *mut c_void,
-    level: f64,
-) -> u8 {
+pub unsafe extern "C" fn chimera_voice_engine_set_gate(handle: *mut c_void, level: f64) -> u8 {
     if handle.is_null() || !level.is_finite() {
         return 0;
     }
