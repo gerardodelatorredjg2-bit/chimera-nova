@@ -147,16 +147,9 @@ jobs:
 
           audio = Path("src/audio/AudioEngine.ts")
           a = audio.read_text()
-          old = '''async start(): Promise<void> {
-            if (this.ctx) {
-              await this.ctx.resume();
-              return;
-            }
-            await this.build(FULL_RATE);
-          }'''
-          # Preserve the upstream method's exact formatting while requiring explicit running state.
-          old = old.replace("            ", "    ")
-          new = '''async start(): Promise<void> {
+          import re
+          pattern = r'async start\(\): Promise<void> \{\n    if \(this\.ctx\) \{\n      await this\.ctx\.resume\(\);\n      return;\n    \}\n    await this\.build\(FULL_RATE\);\n  \}'
+          new = """async start(): Promise<void> {
             if (this.ctx && this.ctx.state === "closed") {
               this.ctx = null;
               this.node = null;
@@ -174,9 +167,9 @@ jobs:
               return;
             }
             await this.build(FULL_RATE);
-          }'''
-          if old not in a: raise SystemExit("AudioEngine.start anchor not found")
-          a = a.replace(old, new, 1)
+          }"""
+          a, count = re.subn(pattern, lambda _: new, a, count=1)
+          if count != 1: raise SystemExit("AudioEngine.start anchor not found")
           old = '    await Promise.race([resumed.then(() => ctx.resume()), new Promise((r) => setTimeout(r, RESUME_WAIT_MS))]);'
           new = old + '''
             if (ctx.state !== "running") {
@@ -185,17 +178,9 @@ jobs:
           if old not in a: raise SystemExit("AudioContext resume wait anchor not found")
           a = a.replace(old, new, 1)
           a = a.replace("    this.node = node;\n", "    this.node = node;\n    this.error = null;\n", 1)
-          old = '''    } else if (m.type === "error") {
-            this.error = m.message;
-            console.error("worklet:", m.message);
-          }'''
-          new = '''    } else if (m.type === "error") {
-            this.error = m.message;
-            console.error("worklet:", m.message);
-            for (const l of this.statusListeners) l();
-          }'''
-          if old not in a: raise SystemExit("AudioWorklet error reporting anchor not found")
-          a = a.replace(old, new, 1)
+          pattern = r'(    \} else if \(m\.type === "error"\) \{\n      this\.error = m\.message;\n      console\.error\("worklet:", m\.message\);\n)(    \})'
+          a, count = re.subn(pattern, r'\1      for (const l of this.statusListeners) l();\n\2', a, count=1)
+          if count != 1: raise SystemExit("AudioWorklet error reporting anchor not found")
           audio.write_text(a)
 
           app = Path("src/ui/App.tsx")
