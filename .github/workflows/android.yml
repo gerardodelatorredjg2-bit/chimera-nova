@@ -192,6 +192,34 @@ jobs:
           print("Mobile touch and AudioContext recovery/diagnostics patched.")
           PY
 
+      - name: Optimize 2D animation for low-memory Android phones
+        working-directory: upstream/chimera-vocal-synth
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          # Render the animated canvases at a phone-friendly 30 FPS and reduced pixel density.
+          p = Path("src/ui/usePhosphor.ts")
+          s = p.read_text()
+          s = s.replace("dpr = Math.min(2, window.devicePixelRatio || 1);", "dpr = Math.min(1.25, window.devicePixelRatio || 1);")
+          s = s.replace("const glow = new Glow(sigma, alpha);", "const glow = new Glow(sigma, alpha, 6);")
+          old = "    const loop = (now: number) => {\n      const dt = Math.min(0.05, (now - last) / 1000);"
+          new = "    const loop = (now: number) => {\n      if (now - last < 33) { raf = requestAnimationFrame(loop); return; }\n      const dt = Math.min(0.05, (now - last) / 1000);"
+          if old not in s: raise SystemExit("usePhosphor animation-loop anchor not found")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+
+          p = Path("src/ui/components/AnatomyView.tsx")
+          s = p.read_text()
+          s = s.replace("dpr = Math.min(2, window.devicePixelRatio || 1);", "dpr = Math.min(1.25, window.devicePixelRatio || 1);")
+          s = s.replace("const glow = new Glow();", "const glow = new Glow(2, 0.75, 6);")
+          old = "    const loop = (now: number) => {\n      const dt = Math.min(0.05, (now - last) / 1000);"
+          new = "    const loop = (now: number) => {\n      if (now - last < 33) { raf = requestAnimationFrame(loop); return; }\n      const dt = Math.min(0.05, (now - last) / 1000);"
+          if old not in s: raise SystemExit("AnatomyView animation-loop anchor not found")
+          s = s.replace(old, new, 1)
+          p.write_text(s)
+          print("Canvas rendering limited to 30 FPS, reduced DPR and cheaper glow.")
+          PY
+
       - name: Build original CHIMERA app and offline WASM engine
         working-directory: upstream/chimera-vocal-synth
         run: bun run build
