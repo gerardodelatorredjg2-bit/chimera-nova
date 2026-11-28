@@ -8,13 +8,13 @@ app = FastAPI(title="CHIMERA Cloud Voice", version="1.1.0")
 CHIMERA_ROOT = Path(os.getenv("CHIMERA_ROOT", "/opt/chimera"))
 BIN = Path(os.getenv("CHIMERA_BIN", "/usr/local/bin/chimera"))
 RENDER_TIMEOUT = int(os.getenv("RENDER_TIMEOUT", "180"))
-MAX_CHARS = int(os.getenv("MAX_CHARS", "300"))
+MAX_CHARS = int(os.getenv("MAX_CHARS", "5000"))
 RENDER_GATE = asyncio.Semaphore(1)
 BODIES = {"male", "female", "child"}
 CREATURES = {"songbird", "seal", "alligator", "elephant"}
 
 class SynthesisRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=300)
+    text: str = Field(min_length=1, max_length=5000)
     voice: str = Field(default="female", pattern="^(male|female|child)$")
 
 class RenderRequest(BaseModel):
@@ -62,11 +62,41 @@ def valid_wav(path: Path) -> bytes:
         raise HTTPException(502, "Invalid WAV output")
     return data
 
+def compress_wav(path: Path) -> Path:
+    """Convert PCM WAV to compact OGG Vorbis while preserving channels and sample rate."""
+    if not path.is_file():
+        raise HTTPException(502, "CHIMERA did not create the expected WAV file")
+    output=path.with_suffix(".ogg")
+    try:
+        result=subprocess.run(
+            ["ffmpeg","-hide_banner","-loglevel","error","-y","-i",str(path),
+             "-vn","-c:a","libvorbis","-q:a","4",str(output)],
+            capture_output=True,text=True,timeout=120,check=False
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(503, "Audio compression is unavailable on the server") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(504, "Audio compression timed out") from exc
+    if result.returncode != 0 or not output.is_file():
+        raise HTTPException(502, (result.stderr or "Could not compress audio").strip()[-500:])
+    path.unlink(missing_ok=True)
+    return output
+
+def valid_ogg(path: Path) -> bytes:
+    if not path.is_file():
+        raise HTTPException(502, "CHIMERA did not create the expected compressed audio")
+    data=path.read_bytes()
+    if len(data)<32 or data[:4]!=b"OggS":
+        raise HTTPException(502, "Invalid OGG output")
+    return data
+
 def zip_folder(folder: Path) -> bytes:
     from io import BytesIO
+    for wav in folder.rglob("*.wav"):
+        compress_wav(wav)
     stream=BytesIO()
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in folder.rglob("*.wav"):
+        for path in folder.rglob("*.ogg"):
             archive.write(path, path.relative_to(folder))
     data=stream.getvalue()
     if not data:
@@ -84,8 +114,9 @@ async def synthesize(req: SynthesisRequest):
         with tempfile.TemporaryDirectory(prefix="chimera-cloud-") as tmp:
             folder=Path(tmp)
             await asyncio.to_thread(run_cli, ["render","text",str(folder/"voice"),phrase,req.voice], CHIMERA_ROOT)
-            audio=await asyncio.to_thread(valid_wav, folder/"voice.wav")
-    return Response(audio, media_type="audio/wav", headers={"Content-Disposition":'attachment; filename="chimera.wav"',"Cache-Control":"no-store"})
+            ogg=await asyncio.to_thread(compress_wav, folder/"voice.wav")
+            audio=await asyncio.to_thread(valid_ogg, ogg)
+    return Response(audio, media_type="audio/ogg", headers={"Content-Disposition":'attachment; filename="chimera.ogg"',"Cache-Control":"no-store"})
 
 @app.post("/render/sing")
 async def render_songs(req: RenderRequest):
@@ -113,6 +144,7 @@ async def render_creature(req: CreatureRequest):
         with tempfile.TemporaryDirectory(prefix="chimera-creature-") as tmp:
             folder=Path(tmp); out=folder/"creatures"; out.mkdir()
             await asyncio.to_thread(run_cli, ["render","creature",req.creature,str(out)], CHIMERA_ROOT)
-            audio=await asyncio.to_thread(valid_wav, out/f"{req.creature}.wav")
-    return Response(audio, media_type="audio/wav",
-                    headers={"Content-Disposition":f'attachment; filename="{req.creature}.wav"',"Cache-Control":"no-store"})
+            ogg=await asyncio.to_thread(compress_wav, out/f"{req.creature}.wav")
+            audio=await asyncio.to_thread(valid_ogg, ogg)
+    return Response(audio, media_type="audio/ogg",
+                    headers={"Content-Disposition":f'attachment; filename="{req.creature}.ogg"',"Cache-Control":"no-store"})
