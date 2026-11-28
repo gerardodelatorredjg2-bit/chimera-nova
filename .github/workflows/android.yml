@@ -8,10 +8,18 @@ on:
 
 jobs:
   build:
-    name: Build Android APK (ARMv7 + ARM64)
+    name: Build offline Android APK (2D, ARMv7 + ARM64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Chimera Nova
+        uses: actions/checkout@v4
+
+      - name: Download original CHIMERA source
+        uses: actions/checkout@v4
+        with:
+          repository: jamesondh/chimera-vocal-synth
+          ref: 720b2412a8bd7bef329e9a6408f6fde0c2cab8b7
+          path: upstream/chimera-vocal-synth
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -24,34 +32,126 @@ jobs:
         with:
           packages: "platform-tools"
 
-      - name: Install Android platform and NDK
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Install Android platform and build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Rust
+      - name: Set up Rust and WebAssembly target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: armv7-linux-androideabi,aarch64-linux-android
+          targets: wasm32-unknown-unknown
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
 
-      - name: Build Rust libraries for ARMv7 and ARM64
-        working-directory: core
-        run: cargo ndk -t armeabi-v7a -t arm64-v8a -o ../app/src/main/jniLibs --platform 30 build --release
+      - name: Install original app dependencies
+        working-directory: upstream/chimera-vocal-synth
+        run: bun install --frozen-lockfile
+
+      - name: Force the 2D interface for Android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("upstream/chimera-vocal-synth/src/ui/App.tsx")
+          s = p.read_text()
+
+          replacements = [
+              ('import { lazy, Suspense, useEffect, useState } from "react";',
+               'import { useEffect, useState } from "react";'),
+              ('const AnatomyView3D = lazy(() => import("./components/AnatomyView3D.tsx").then((m) => ({ default: m.AnatomyView3D })));\n', ''),
+              ('const DuetPage = lazy(() => import("./components/DuetPage.tsx").then((m) => ({ default: m.DuetPage })));\n', ''),
+              ('  const threeD = useStore((s) => s.view.threeD);\n', ''),
+              ('  const Face = threeD ? AnatomyView3D : AnatomyView;\n', '  const Face = AnatomyView;\n'),
+              ('      {!bestiary && <Toggle label="3D" checked={view.threeD} onChange={(v) => setView({ threeD: v })} />}\n', ''),
+          ]
+          for old, new in replacements:
+              if old not in s:
+                  raise SystemExit("Expected upstream UI section not found: " + old[:100])
+              s = s.replace(old, new, 1)
+
+          s, n = re.subn(
+              r'/\*\* the show to play, from `\?show=<id>`.*?\n}\n\n(?=function TopBar)',
+              '',
+              s,
+              count=1,
+              flags=re.S,
+          )
+          if n != 1:
+              raise SystemExit("Could not remove the 3D duet route")
+
+          block = '''      <Suspense fallback={null}>
+                {bestiary ? <CreatureView /> : mode === "speak" ? <Face slots={speechSlots} info={speechInfo} overlay={speechWords} /> : mode === "sing" ? <Face info={singInfo} overlay={singWords} /> : mode === "beatbox" ? <Face slots={beatSlots} info={beatInfo} showFormants={false} /> : <Face />}
+              </Suspense>'''
+          flat = '''      {bestiary ? <CreatureView /> : mode === "speak" ? <Face slots={speechSlots} info={speechInfo} overlay={speechWords} /> : mode === "sing" ? <Face info={singInfo} overlay={singWords} /> : mode === "beatbox" ? <Face slots={beatSlots} info={beatInfo} showFormants={false} /> : <Face />}'''
+          if block not in s:
+              # Normalize indentation in the actual source while keeping a strict one-block match.
+              s, n = re.subn(
+                  r'      <Suspense fallback={null}>\n(        \{bestiary \? <CreatureView />.*\n)      </Suspense>',
+                  lambda m: m.group(1).replace("        ", "      ", 1),
+                  s,
+                  count=1,
+              )
+              if n != 1:
+                  raise SystemExit("Could not switch the main anatomy component to 2D")
+          else:
+              s = s.replace(block, flat, 1)
+
+          old_app = '''export function App() {
+            const show = showId();
+            if (show)
+              return (
+                <Suspense fallback={null}>
+                  <DuetPage id={show} />
+                </Suspense>
+              );
+            return <Wall />;
+          }'''
+          new_app = '''export function App() {
+            return <Wall />;
+          }'''
+          if old_app not in s:
+              # Source indentation is two spaces, not Python's template indentation.
+              s, n = re.subn(
+                  r'export function App\(\) \{\n.*?\n\}',
+                  new_app,
+                  s,
+                  count=1,
+                  flags=re.S,
+              )
+              if n != 1:
+                  raise SystemExit("Could not disable the 3D duet route")
+          else:
+              s = s.replace(old_app, new_app, 1)
+
+          p.write_text(s)
+          print("Android UI locked to the original 2D anatomy view.")
+          PY
+
+      - name: Build original CHIMERA app and offline WASM engine
+        working-directory: upstream/chimera-vocal-synth
+        run: bun run build
+
+      - name: Bundle the complete offline web app into Android assets
+        run: |
+          rm -rf app/src/main/assets
+          mkdir -p app/src/main/assets
+          cp -a upstream/chimera-vocal-synth/dist/. app/src/main/assets/
+          cp upstream/chimera-vocal-synth/LICENSE app/src/main/assets/CHIMERA-UPSTREAM-LICENSE.txt
+          test -s app/src/main/assets/index.html
+          find app/src/main/assets -type f | wc -l
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      - name: Build debug APK
+      - name: Build universal offline APK
         run: gradle --no-daemon testDebugUnitTest assembleDebug
 
-      - name: Upload debug APK
+      - name: Upload offline APK
         uses: actions/upload-artifact@v4
         with:
-          name: chimera-nova-debug-apk
+          name: chimera-nova-offline-2d-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
