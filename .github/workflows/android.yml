@@ -222,10 +222,10 @@ jobs:
           s = s.replace(old, "const glow = new Glow(sigma, alpha, glowDown);", 1)
           s = s.replace("Math.min(2, window.devicePixelRatio || 1)", "Math.min(maxDpr, window.devicePixelRatio || 1)")
           old = """    const loop = (now: number) => {
-              const dt = Math.min(0.05, (now - last) / 1000);"""
+                    const dt = Math.min(0.05, (now - last) / 1000);"""
           new = """    const loop = (now: number) => {
-              if (now - last < 33) { raf = requestAnimationFrame(loop); return; }
-              const dt = Math.min(0.05, (now - last) / 1000);"""
+                    if (now - last < 33) { raf = requestAnimationFrame(loop); return; }
+                    const dt = Math.min(0.05, (now - last) / 1000);"""
           if old not in s: raise SystemExit("usePhosphor animation loop anchor not found")
           s = s.replace(old, new, 1)
           p.write_text(s)
