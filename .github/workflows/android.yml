@@ -232,6 +232,7 @@ jobs:
               echo "Breathe control not exposed by Android accessibility; sound-start result will be marked inconclusive."
             fi
             sleep 8
+            adb exec-out screencap -p > chimera-emulator-screen.png
             adb logcat -d -t 6000 | grep -E 'CHIMERA_TEST|CHIMERA_AUDIO|CHIMERA_WORKLET|CHIMERA_POINTER|CHIMERA_WORKLET_PROCESSOR_ERROR' | tee chimera-emulator-test.log
             grep -q '"appReady":true' chimera-emulator-test.log
             grep -q '"anatomyCanvas":true' chimera-emulator-test.log
@@ -239,6 +240,17 @@ jobs:
               grep -q 'CHIMERA_AUDIO_STATE running' chimera-emulator-test.log
               grep -q 'CHIMERA_WORKLET_CREATED' chimera-emulator-test.log
             fi
+
+      - name: Save emulator test report and screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chimera-nova-emulator-3gb-report
+          path: |
+            chimera-emulator-test.log
+            chimera-emulator-screen.png
+            chimera-window.xml
+          if-no-files-found: ignore
 
       - name: Verify APK signature
         run: |
