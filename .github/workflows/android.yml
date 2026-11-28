@@ -144,7 +144,67 @@ jobs:
           if old not in s: raise SystemExit("pointer-release anchor not found")
           s = s.replace(old, "if (dragRef.current) { try { canvasRef.current!.releasePointerCapture(e.pointerId); } catch {} }", 1)
           p.write_text(s)
-          print("Mobile touch: 38 px hit radius, capture on canvas, articulation moves before audio startup completes.")
+
+          audio = Path("src/audio/AudioEngine.ts")
+          a = audio.read_text()
+          old = '''async start(): Promise<void> {
+            if (this.ctx) {
+              await this.ctx.resume();
+              return;
+            }
+            await this.build(FULL_RATE);
+          }'''
+          # Preserve the upstream method's exact formatting while requiring explicit running state.
+          old = old.replace("            ", "    ")
+          new = '''async start(): Promise<void> {
+            if (this.ctx && this.ctx.state === "closed") {
+              this.ctx = null;
+              this.node = null;
+              this.master = null;
+              this.analyser = null;
+              this.analyserFast = null;
+              this.analyserScope = null;
+              this.micIn = null;
+            }
+            if (this.ctx) {
+              await this.ctx.resume();
+              if (this.ctx.state !== "running") {
+                throw new Error("AudioContext is " + this.ctx.state + ". Tap the sound button again to resume audio.");
+              }
+              return;
+            }
+            await this.build(FULL_RATE);
+          }'''
+          if old not in a: raise SystemExit("AudioEngine.start anchor not found")
+          a = a.replace(old, new, 1)
+          old = '    await Promise.race([resumed.then(() => ctx.resume()), new Promise((r) => setTimeout(r, RESUME_WAIT_MS))]);'
+          new = old + '''
+            if (ctx.state !== "running") {
+              throw new Error("AudioContext did not enter running state (currently " + ctx.state + "). Tap the sound button again.");
+            }'''
+          if old not in a: raise SystemExit("AudioContext resume wait anchor not found")
+          a = a.replace(old, new, 1)
+          a = a.replace("    this.node = node;\n", "    this.node = node;\n    this.error = null;\n", 1)
+          old = '''    } else if (m.type === "error") {
+            this.error = m.message;
+            console.error("worklet:", m.message);
+          }'''
+          new = '''    } else if (m.type === "error") {
+            this.error = m.message;
+            console.error("worklet:", m.message);
+            for (const l of this.statusListeners) l();
+          }'''
+          if old not in a: raise SystemExit("AudioWorklet error reporting anchor not found")
+          a = a.replace(old, new, 1)
+          audio.write_text(a)
+
+          app = Path("src/ui/App.tsx")
+          u = app.read_text()
+          old = "      if (inPlugin) setStopped(engine.error);"
+          if old not in u: raise SystemExit("visible audio-error anchor not found")
+          u = u.replace(old, "      setStopped(engine.error);", 1)
+          app.write_text(u)
+          print("Mobile touch and AudioContext recovery/diagnostics patched.")
           PY
 
       - name: Build original CHIMERA app and offline WASM engine
