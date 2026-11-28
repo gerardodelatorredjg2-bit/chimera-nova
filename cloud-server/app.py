@@ -1,9 +1,13 @@
 import asyncio
 import json
+import math
 import os
 import re
 import subprocess
 import tempfile
+import time
+import uuid
+from typing import Any
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -11,7 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="CHIMERA Cloud Voice", version="1.2.0")
+app = FastAPI(title="CHIMERA Cloud Voice", version="1.3.0")
+RENDER_RESULTS: dict[str, dict[str, Any]] = {}
+RESULT_TTL_SECONDS = 900
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -58,6 +64,22 @@ class CreatureRequest(BaseModel):
 
 class PlayRequest(RenderRequest):
     vowel: str = Field(default="ɑ", pattern="^(i|e|ɛ|æ|ɑ|ɔ|o|u|ʌ|ɝ)$")
+
+
+class MelodyConfigRequest(BaseModel):
+    name: str = Field(default="Untitled melody", max_length=100)
+    lyrics: str = Field(min_length=1, max_length=5000)
+    voice: str = Field(default="female", pattern="^(male|female|child)$")
+    lang: str = Field(default="en", pattern="^(en|tr)$")
+    bpm: int = Field(default=110, ge=60, le=240)
+    vibrato: float = Field(default=35, ge=0, le=120)
+    t0: float = Field(default=0.3, ge=0, le=5)
+    notes: list[Any] = Field(min_length=1, max_length=500)
+
+
+class NoteRequest(RenderRequest):
+    midi: int = Field(ge=24, le=96)
+    velocity: int = Field(default=96, ge=1, le=127)
 
 
 class IpaRequest(RenderRequest):
@@ -216,44 +238,169 @@ async def render_play(req: PlayRequest):
     return audio_response(audio, "chimera-play.ogg")
 
 
+def clean_render_results() -> None:
+    cutoff = time.time() - RESULT_TTL_SECONDS
+    for key, value in list(RENDER_RESULTS.items()):
+        if value.get("created", 0) < cutoff:
+            RENDER_RESULTS.pop(key, None)
+
+
+def normalize_melody_notes(raw_notes: list[Any]) -> list[list[float]]:
+    notes: list[list[float]] = []
+    sounding = 0
+    for index, item in enumerate(raw_notes):
+        try:
+            if isinstance(item, dict):
+                midi = float(item.get("midi", item.get("pitch", 0)))
+                beats = float(item.get("beats", item.get("duration", 1)))
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                midi, beats = float(item[0]), float(item[1])
+            else:
+                raise ValueError("each note must be [midi, beats] or an object")
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, f"Invalid note {index + 1}: {exc}") from exc
+        if not math.isfinite(midi) or not math.isfinite(beats):
+            raise HTTPException(422, f"Invalid numeric value in note {index + 1}")
+        if midi < 0 or midi > 127:
+            raise HTTPException(422, f"Note {index + 1}: MIDI pitch must be 0–127 (0 is a rest)")
+        if beats <= 0 or beats > 16:
+            raise HTTPException(422, f"Note {index + 1}: duration must be greater than 0 and no more than 16 beats")
+        if midi > 0:
+            sounding += 1
+        notes.append([midi, beats])
+    if sounding < 1:
+        raise HTTPException(422, "The melody must contain at least one sounding note")
+    return notes
+
+
+async def render_melody_payload(req: MelodyConfigRequest) -> dict[str, Any]:
+    lyrics = req.lyrics.strip()
+    if not lyrics:
+        raise HTTPException(422, "Lyrics cannot be blank")
+    notes = normalize_melody_notes(req.notes)
+    if sum(1 for midi, _ in notes if midi > 0) > 350:
+        raise HTTPException(413, "A melody can contain at most 350 sounding notes")
+
+    async with RENDER_GATE:
+        with tempfile.TemporaryDirectory(prefix="chimera-melody-") as tmp:
+            folder = Path(tmp)
+            input_file = folder / "melody.json"
+            stem = folder / "melody"
+            artic_file = folder / "articulation.json"
+            melody = {
+                "bpm": req.bpm,
+                "vibrato": req.vibrato,
+                "lyrics": lyrics,
+                "lang": req.lang,
+                "notes": notes,
+                "t0": req.t0,
+            }
+            input_file.write_text(json.dumps(melody, ensure_ascii=False), encoding="utf-8")
+            await asyncio.to_thread(
+                run_cli,
+                ["render", "notes", str(input_file), str(stem), req.voice, "--artic", str(artic_file)],
+                CHIMERA_ROOT,
+            )
+            ogg = await asyncio.to_thread(compress_wav, stem.with_suffix(".wav"))
+            audio = await asyncio.to_thread(valid_ogg, ogg)
+            if not artic_file.is_file():
+                raise HTTPException(502, "CHIMERA did not export synchronized articulator tracks")
+            articulation = json.loads(artic_file.read_text(encoding="utf-8"))
+
+    # The renderer records 100 frames/s. 25 frames/s is smooth on a phone
+    # and cuts the transferred mouth-animation data to one quarter of its size.
+    frames = articulation.get("frames", [])
+    reduced = frames[::4]
+    if frames and reduced and reduced[-1] != frames[-1]:
+        reduced.append(frames[-1])
+    articulation["frames"] = reduced
+    articulation["rate"] = 25
+
+    clean_render_results()
+    result_id = uuid.uuid4().hex
+    RENDER_RESULTS[result_id] = {
+        "created": time.time(),
+        "audio": audio,
+        "articulation": articulation,
+    }
+    duration = sum(beats for _, beats in notes) * 60.0 / req.bpm + 0.7
+    return {
+        "id": result_id,
+        "name": req.name,
+        "audio_url": f"/render/result/{result_id}/audio",
+        "articulation_url": f"/render/result/{result_id}/articulation",
+        "duration": round(duration, 2),
+        "articulation_rate": 25,
+        "articulator_count": len(articulation.get("keys", [])),
+    }
+
+
+@app.get("/render/result/{result_id}/audio")
+def melody_audio(result_id: str):
+    clean_render_results()
+    result = RENDER_RESULTS.get(result_id)
+    if not result:
+        raise HTTPException(404, "This rendered melody expired; render it again")
+    return audio_response(result["audio"], "chimera-melody.ogg")
+
+
+@app.get("/render/result/{result_id}/articulation")
+def melody_articulation(result_id: str):
+    clean_render_results()
+    result = RENDER_RESULTS.get(result_id)
+    if not result:
+        raise HTTPException(404, "This rendered melody expired; render it again")
+    return result["articulation"]
+
+
+@app.post("/render/config")
+async def render_config(req: MelodyConfigRequest):
+    return await render_melody_payload(req)
+
+
+@app.post("/render/note")
+async def render_note(req: NoteRequest):
+    melody = MelodyConfigRequest(
+        name="Keyboard note",
+        lyrics="la",
+        voice=req.voice,
+        lang="en",
+        bpm=120,
+        vibrato=10,
+        notes=[[req.midi, 1.0]],
+    )
+    return await render_melody_payload(melody)
+
+
 @app.post("/render/sing")
 async def render_sing(req: SingRequest):
     lyrics = req.lyrics.strip()
     if not lyrics:
         raise HTTPException(422, "Lyrics cannot be blank")
-    async with RENDER_GATE:
-        with tempfile.TemporaryDirectory(prefix="chimera-sing-") as tmp:
-            folder = Path(tmp)
-            syllable_json = await asyncio.to_thread(
-                run_cli, ["syllables", lyrics, req.lang], CHIMERA_ROOT
-            )
-            try:
-                syllables = json.loads(syllable_json)
-            except json.JSONDecodeError as exc:
-                raise HTTPException(502, "CHIMERA returned invalid syllable data") from exc
-            if not isinstance(syllables, list) or not syllables:
-                raise HTTPException(422, "The lyrics produced no singable syllables")
-            if len(syllables) > 350:
-                raise HTTPException(413, "Song is too long; limit it to 350 syllables")
-            scale = [60, 62, 64, 67, 69, 67, 64, 62]
-            notes = [[scale[i % len(scale)], 0.5] for i in range(len(syllables))]
-            melody = {
-                "bpm": req.bpm,
-                "vibrato": 35,
-                "lyrics": lyrics,
-                "lang": req.lang,
-                "notes": notes,
-                "t0": 0.3,
-            }
-            input_file = folder / "lyrics.json"
-            input_file.write_text(json.dumps(melody, ensure_ascii=False), encoding="utf-8")
-            stem = folder / "song"
-            await asyncio.to_thread(
-                run_cli, ["render", "notes", str(input_file), str(stem), req.voice], CHIMERA_ROOT
-            )
-            ogg = await asyncio.to_thread(compress_wav, stem.with_suffix(".wav"))
-            audio = await asyncio.to_thread(valid_ogg, ogg)
-    return audio_response(audio, "chimera-song.ogg")
+    syllable_json = await asyncio.to_thread(
+        run_cli, ["syllables", lyrics, req.lang], CHIMERA_ROOT
+    )
+    try:
+        syllables = json.loads(syllable_json)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(502, "CHIMERA returned invalid syllable data") from exc
+    if not isinstance(syllables, list) or not syllables:
+        raise HTTPException(422, "The lyrics produced no singable syllables")
+    if len(syllables) > 350:
+        raise HTTPException(413, "Song is too long; limit it to 350 syllables")
+    scale = [60, 62, 64, 67, 69, 67, 64, 62]
+    notes = [[scale[i % len(scale)], 0.5 if i % 4 in (1, 2) else 1.0] for i in range(len(syllables))]
+    melody = MelodyConfigRequest(
+        name="CHIMERA generated song",
+        lyrics=lyrics,
+        voice=req.voice,
+        lang=req.lang,
+        bpm=req.bpm,
+        vibrato=35,
+        t0=0.3,
+        notes=notes,
+    )
+    return await render_melody_payload(melody)
 
 
 @app.post("/render/beatbox")
