@@ -101,7 +101,7 @@ class MainActivity : Activity() {
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(synthUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"; connectTimeout = 20000; readTimeout = 150000; doOutput = true
+                    requestMethod = "POST"; connectTimeout = 20000; readTimeout = 320000; doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 }
                 conn.outputStream.use { it.write(JSONObject().put("text", phrase).put("voice", voice.selectedItem.toString()).toString().toByteArray(Charsets.UTF_8)) }
